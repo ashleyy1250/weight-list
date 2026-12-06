@@ -1,7 +1,9 @@
 // Weight List built-in exercise library.
 // Compact row format → expanded by makeExercise().
 //   areas:   target areas this exercise counts toward
-//   pattern: movement pattern used by the generator's slot system
+//   pattern: movement pattern used by the generator's slot system and form cues
+//   gluteCategory: derived below — thrust | squat_lunge | hinge | abduction.
+//            Glute plans place one exercise from each category on every day.
 //   role:    compound | accessory | isolation (affects sets/reps/rest defaults)
 //   equip:   space-separated requirement groups; "a|b" means either a or b is enough
 //   diff:    1 beginner-friendly, 2 intermediate, 3 advanced/technical
@@ -190,6 +192,31 @@ const ROWS = [
 
 const STRESS_KEYS = { k: 'knee', b: 'lowerBack', s: 'shoulder', w: 'wrist', h: 'hip', i: 'impact' };
 
+// Four glute-day categories. Pattern still drives cues and swaps; this tag
+// is what the glute generator balances across every workout day.
+export const GLUTE_CATEGORIES = [
+  { id: 'thrust', label: 'Thrusts & bridges' },
+  { id: 'squat_lunge', label: 'Squats & lunges' },
+  { id: 'hinge', label: 'Hinges' },
+  { id: 'abduction', label: 'Abductions & kickbacks' },
+];
+export const GLUTE_CATEGORY_LABEL = Object.fromEntries(GLUTE_CATEGORIES.map((c) => [c.id, c.label]));
+
+// Frog pumps are a shortened-position bridge. Keep the floor-based glute_iso
+// cues, but count them with hip thrusts rather than kickbacks.
+const GLUTE_CATEGORY_OVERRIDE = { frog_pump: 'thrust' };
+
+export function gluteCategoryFor(id, pattern, type) {
+  if (GLUTE_CATEGORY_OVERRIDE[id]) return GLUTE_CATEGORY_OVERRIDE[id];
+  if (pattern === 'thrust') return 'thrust';
+  if (pattern === 'hinge') return 'hinge';
+  if (pattern === 'abduction' || pattern === 'glute_iso') return 'abduction';
+  // Wall sits are a timed quad isometric, not a glute squat pattern.
+  // Jumps stay out of glute days — high impact, and not one of the four patterns.
+  if ((pattern === 'squat' || pattern === 'lunge') && type !== 't') return 'squat_lunge';
+  return null;
+}
+
 export function parseStress(str) {
   const stress = { knee: 0, lowerBack: 0, shoulder: 0, wrist: 0, hip: 0, impact: 0 };
   const tags = [];
@@ -280,6 +307,7 @@ export function makeExercise(row) {
     load: load ? { ratio: load[0], lb: load[1] } : null,
     muscles,
     pose: pose || null,
+    gluteCategory: gluteCategoryFor(id, pattern, type),
     cues: [...(spec.cues || []), ...base.cues],
     mistakes: [...(spec.mistakes || []), ...base.mistakes],
     youtube: defaultYoutube(name),

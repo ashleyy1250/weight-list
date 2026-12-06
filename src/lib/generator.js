@@ -1,3 +1,4 @@
+import { GLUTE_CATEGORIES } from '../data/exercises.js';
 import { evaluateExercise } from './limitations.js';
 import { expandEquipment, hasEquipment } from './equipment.js';
 import { uid } from './util.js';
@@ -11,8 +12,12 @@ export const EXPERIENCE = [
 export const DEFAULT_DAYS = { 1: [1], 2: [2, 4], 3: [1, 3, 5], 4: [1, 2, 4, 5], 5: [1, 2, 3, 4, 5], 6: [1, 2, 3, 4, 5, 6], 7: [0, 1, 2, 3, 4, 5, 6] };
 
 // Generator slot templates: each slot lists acceptable movement patterns.
+// Glute days do not rotate these slots. Every glute workout takes one exercise
+// from each GLUTE_CATEGORIES entry, then fills any remaining slots from a
+// rotating extra category. The six entries only set session size
+// (beginner 4 / intermediate 5 / advanced 6).
 export const SLOTS = {
-  glutes: [['thrust'], ['squat', 'lunge'], ['abduction'], ['hinge'], ['glute_iso', 'abduction'], ['lunge', 'thrust']],
+  glutes: [['thrust'], ['squat', 'lunge'], ['hinge'], ['abduction', 'glute_iso'], ['abduction', 'squat', 'lunge'], ['hinge', 'thrust']],
   lower: [['squat'], ['hinge'], ['lunge'], ['thrust', 'glute_iso'], ['leg_iso'], ['calf']],
   core: [['core_anti'], ['core_flex'], ['core_rot'], ['carry', 'core_anti'], ['core_flex', 'core_rot']],
   upper: [['push_h'], ['pull_h'], ['push_v'], ['pull_v'], ['curl', 'ext', 'raise'], ['rear', 'ext', 'curl']],
@@ -29,7 +34,7 @@ const AREA_TITLE = {
   shoulders: 'Shoulders', arms: 'Arms', cardio: 'Cardio', full: 'Full body',
 };
 const SESSION_FOCUS = {
-  glutes: ['Thrust focus', 'Squat & lunge focus', 'Hinge & abduction focus'],
+  glutes: ['Balanced glutes', 'Balanced glutes', 'Balanced glutes'],
   lower: ['Squat focus', 'Hinge focus', 'Single-leg focus'],
   upper: ['Push & pull', 'Pull emphasis', 'Push emphasis'],
   cardio: ['Steady state', 'Intervals'],
@@ -37,6 +42,21 @@ const SESSION_FOCUS = {
 const EXP_FACTOR = { beginner: 0.6, intermediate: 1, advanced: 1.3 };
 const LB_PER_KG = 2.20462;
 const LOWER = new Set(['squat', 'hinge', 'thrust', 'lunge']);
+
+// Required on every glute day, in training order: shortened overload, stretched
+// squat/lunge, posterior-chain hinge, then medius/minimus volume.
+export const GLUTE_DAY_CATEGORIES = GLUTE_CATEGORIES.map((c) => c.id);
+// When a category has nothing eligible, borrow from the nearest pattern
+// instead of failing the day.
+const GLUTE_FALLBACK = {
+  thrust: ['hinge', 'squat_lunge', 'abduction'],
+  squat_lunge: ['hinge', 'thrust', 'abduction'],
+  hinge: ['thrust', 'squat_lunge', 'abduction'],
+  abduction: ['thrust', 'hinge', 'squat_lunge'],
+};
+// Extra exercises beyond the core four. Rotated per day so the added volume
+// is not always another kickback.
+const GLUTE_EXTRA = ['abduction', 'squat_lunge', 'hinge', 'thrust'];
 
 export function roundLoad(value, unit = 'lb') {
   if (!value || value <= 0) return 0;
@@ -233,6 +253,88 @@ export function exercisesPerSession(target, experience) {
   return Math.min(n, SLOTS[target].length);
 }
 
+function rankCandidates(pool, predicate, target, scoreOpts, slotIdx, usedAll) {
+  const cands = pool.filter(predicate);
+  // Extra penalty on top of scoreFor so a later day picks a new exercise
+  // while any eligible alternative in the category remains.
+  const rank = (ex) => scoreFor(ex, target, scoreOpts, slotIdx, usedAll) - (usedAll.has(ex.id) ? 4 : 0);
+  cands.sort((a, b) => rank(b) - rank(a) || a.name.localeCompare(b.name));
+  return cands;
+}
+
+function bestInCategory(pool, category, target, scoreOpts, used, usedAll, preserve = 0) {
+  // Strength categories prefer compounds. Abductions are mostly isolation volume.
+  const slotIdx = category === 'abduction' ? 3 : 0;
+  const ranked = rankCandidates(pool, (ex) => ex.gluteCategory === category && !used.has(ex.id), target, scoreOpts, slotIdx, usedAll);
+  // Extras must not use up the last fresh option a later day still needs
+  // for its required slot. Repeat an earlier pick instead.
+  if (preserve > 0) {
+    const fresh = ranked.filter((ex) => !usedAll.has(ex.id));
+    if (fresh.length <= preserve) {
+      const repeat = ranked.find((ex) => usedAll.has(ex.id));
+      if (repeat) return repeat;
+    }
+  }
+  return ranked[0] || null;
+}
+
+/** One glute category, or the closest category that still has an unused exercise. */
+function pickGluteExercise(pool, category, target, scoreOpts, used, usedAll) {
+  const direct = bestInCategory(pool, category, target, scoreOpts, used, usedAll);
+  if (direct) return direct;
+  for (const fb of GLUTE_FALLBACK[category] || []) {
+    const ex = bestInCategory(pool, fb, target, scoreOpts, used, usedAll);
+    if (ex) return ex;
+  }
+  return rankCandidates(
+    pool,
+    (ex) => !used.has(ex.id) && (ex.gluteCategory || ex.areas.includes(target)),
+    target,
+    scoreOpts,
+    2,
+    usedAll,
+  )[0] || null;
+}
+
+/**
+ * Every glute day gets one exercise from each available category. Days vary
+ * which exercise is chosen because earlier days are remembered in usedAll.
+ * A missing category is filled from the nearest category, then skipped if
+ * the pool has nothing left.
+ */
+function fillGluteSession(pool, dayIndex, templateCount, perSession, target, scoreOpts, usedAll) {
+  const used = new Set();
+  const chosen = [];
+  const take = (ex) => {
+    if (!ex || used.has(ex.id)) return false;
+    used.add(ex.id);
+    chosen.push(ex);
+    return true;
+  };
+  // Pass 1: the category itself, so a later fallback cannot steal its only option.
+  const missing = [];
+  for (const category of GLUTE_DAY_CATEGORIES) {
+    const ex = bestInCategory(pool, category, target, scoreOpts, used, usedAll);
+    if (!take(ex)) missing.push(category);
+  }
+  for (const category of missing) take(pickGluteExercise(pool, category, target, scoreOpts, used, usedAll));
+  const extraCount = Math.max(0, perSession - chosen.length);
+  const preserve = Math.max(0, templateCount - dayIndex - 1);
+  for (let i = 0; i < extraCount; i++) {
+    const category = GLUTE_EXTRA[(dayIndex + i) % GLUTE_EXTRA.length];
+    let ex = bestInCategory(pool, category, target, scoreOpts, used, usedAll, preserve);
+    if (!ex) {
+      for (const fb of GLUTE_FALLBACK[category] || []) {
+        ex = bestInCategory(pool, fb, target, scoreOpts, used, usedAll, preserve);
+        if (ex) break;
+      }
+    }
+    if (!ex) ex = pickGluteExercise(pool, category, target, scoreOpts, used, usedAll);
+    take(ex);
+  }
+  return chosen;
+}
+
 /**
  * Generate a plan.
  * opts: { name, target, days, weeks, equipment, experience, bodyweight, unit, deload, limitations, excluded, favorites, startDate }
@@ -251,24 +353,30 @@ export function generatePlan(opts, exercises) {
   const sessions = [];
   const warnings = [];
   for (let t = 0; t < nTemplates; t++) {
-    const used = new Set();
     const items = [];
-    // rotate the slot order slightly per template so each day has a different lead pattern
-    const order = slots.slice(0, perSession);
-    const rotated = target === 'cardio' ? [[t % 2 === 0 ? 'cardio_steady' : 'cardio_interval'], ['cardio_steady', 'cardio_interval']] : t === 0 ? order : [...order.slice(t % order.length), ...order.slice(0, t % order.length)];
-    for (let si = 0; si < rotated.length && items.length < perSession; si++) {
-      const patterns = rotated[si];
-      let cands = pool.filter((ex) => patterns.includes(ex.pattern) && !used.has(ex.id));
-      if (!cands.length && target !== 'full') cands = pool.filter((ex) => ex.areas.includes(target) && !used.has(ex.id));
-      if (!cands.length) continue;
-      cands.sort((a, b) => scoreFor(b, target, scoreOpts, si, usedAll) - scoreFor(a, target, scoreOpts, si, usedAll) || a.name.localeCompare(b.name));
-      const ex = cands[0];
-      used.add(ex.id);
-      items.push(prescribe(ex, { ...opts, weeks }));
+    if (target === 'glutes') {
+      for (const ex of fillGluteSession(pool, t, nTemplates, perSession, target, scoreOpts, usedAll)) {
+        items.push(prescribe(ex, { ...opts, weeks }));
+      }
+    } else {
+      const used = new Set();
+      // rotate the slot order slightly per template so each day has a different lead pattern
+      const order = slots.slice(0, perSession);
+      const rotated = target === 'cardio' ? [[t % 2 === 0 ? 'cardio_steady' : 'cardio_interval'], ['cardio_steady', 'cardio_interval']] : t === 0 ? order : [...order.slice(t % order.length), ...order.slice(0, t % order.length)];
+      for (let si = 0; si < rotated.length && items.length < perSession; si++) {
+        const patterns = rotated[si];
+        let cands = pool.filter((ex) => patterns.includes(ex.pattern) && !used.has(ex.id));
+        if (!cands.length && target !== 'full') cands = pool.filter((ex) => ex.areas.includes(target) && !used.has(ex.id));
+        if (!cands.length) continue;
+        cands.sort((a, b) => scoreFor(b, target, scoreOpts, si, usedAll) - scoreFor(a, target, scoreOpts, si, usedAll) || a.name.localeCompare(b.name));
+        const ex = cands[0];
+        used.add(ex.id);
+        items.push(prescribe(ex, { ...opts, weeks }));
+      }
+      const ROLE_ORDER = { compound: 0, accessory: 1, isolation: 2 };
+      const byId = Object.fromEntries(pool.map((e) => [e.id, e]));
+      items.sort((a, b) => ROLE_ORDER[byId[a.exId].role] - ROLE_ORDER[byId[b.exId].role]);
     }
-    const ROLE_ORDER = { compound: 0, accessory: 1, isolation: 2 };
-    const byId = Object.fromEntries(pool.map((e) => [e.id, e]));
-    items.sort((a, b) => ROLE_ORDER[byId[a.exId].role] - ROLE_ORDER[byId[b.exId].role]);
     for (const it of items) usedAll.add(it.exId);
     if (items.length < perSession) warnings.push(`Day ${String.fromCharCode(65 + t)} only has ${items.length} exercise(s) — add equipment or relax limitations for more options.`);
     const focus = SESSION_FOCUS[target]?.[t];

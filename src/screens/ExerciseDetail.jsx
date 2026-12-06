@@ -2,7 +2,7 @@ import React from 'react';
 import { useApp, Sheet, Section, StressBadges, DIFF_LABEL, Icon } from '../components/ui.jsx';
 import References from '../components/References.jsx';
 import { evaluateExercise } from '../lib/limitations.js';
-import { EQUIPMENT } from '../data/exercises.js';
+import { EQUIPMENT, GLUTE_CATEGORY_LABEL } from '../data/exercises.js';
 import { HistoryTable } from './Progress.jsx';
 import { MOVES } from '../lib/poseMath.js';
 
@@ -22,6 +22,7 @@ export default function ExerciseDetail({ id }) {
       <div className="pad">
         <div className="badges wrap">
           <span className="badge">{ex.equip.map((g) => g.map(eqLabel).join(' or ')).join(' + ')}</span>
+          {ex.gluteCategory && <span className="badge">{GLUTE_CATEGORY_LABEL[ex.gluteCategory]}</span>}
           <StressBadges ex={ex} />
           {ex.pose && <span className="badge beta">Pose check (beta): {MOVES[ex.pose].label}</span>}
         </div>

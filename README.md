@@ -13,7 +13,7 @@ npm run build      # production build → dist/
 
 ### Plan generator
 - **Inputs:** target area (glutes, all lower body, abs/core, all upper body, back, chest, shoulders, arms, cardio, full body), frequency 1–6x/week with the exact weekdays, duration (4/6/8/12 weeks or custom), equipment (multi-select: full gym, home/bodyweight, dumbbells, kettlebell, bands, barbell, bench, cable, Smith machine, selectorized machines, pull-up bar, treadmill/bike/rower), experience level, optional bodyweight, lb/kg, start date.
-- A slot system picks exercises by movement pattern (for example glutes = thrust → squat/lunge → abduction → hinge → isolation). It rotates Day A/B/C so the days differ, prefers your favorites, and leaves out excluded or limitation-flagged moves. The preview lists every exercise that was filtered out and why.
+- Glute plans put one exercise from each category on every day: a thrust or bridge, a squat or lunge, a hinge, and an abduction or kickback. When a category has nothing eligible it is skipped or filled from the nearest category. Other days per week use a different exercise from each category when they can. Other targets use a slot system (lower body mixes squats, hinges, lunges, thrusts, leg isolation and calves). Favorites are preferred, and excluded or limitation-flagged moves stay out. The preview lists every exercise that was filtered out and why.
 - **Starting weights** scale with experience and bodyweight, rounded to real plate or dumbbell steps. The UI labels them as suggestions.
 
 ### Progressive overload

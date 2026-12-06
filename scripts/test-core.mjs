@@ -48,6 +48,87 @@ test('sessions are varied (Day A ≠ Day B)', () => {
   assert.notEqual(a, b);
 });
 
+const GLUTE_CATS = ['thrust', 'squat_lunge', 'hinge', 'abduction'];
+function categoriesOf(session) {
+  return session.items.map((i) => EXERCISE_MAP[i.exId].gluteCategory);
+}
+
+test('glute library tags: thrusts, squats/lunges, hinges, abductions/kickbacks', () => {
+  assert.equal(EXERCISE_MAP.bb_hip_thrust.gluteCategory, 'thrust');
+  assert.equal(EXERCISE_MAP.glute_bridge.gluteCategory, 'thrust');
+  assert.equal(EXERCISE_MAP.frog_pump.gluteCategory, 'thrust');
+  assert.equal(EXERCISE_MAP.frog_pump.pattern, 'glute_iso');
+  assert.equal(EXERCISE_MAP.bulgarian_split_squat.gluteCategory, 'squat_lunge');
+  assert.equal(EXERCISE_MAP.bw_reverse_lunge.gluteCategory, 'squat_lunge');
+  assert.equal(EXERCISE_MAP.step_up.gluteCategory, 'squat_lunge');
+  assert.equal(EXERCISE_MAP.bb_rdl.gluteCategory, 'hinge');
+  assert.equal(EXERCISE_MAP.back_extension.gluteCategory, 'hinge');
+  assert.equal(EXERCISE_MAP.cable_kickback.gluteCategory, 'abduction');
+  assert.equal(EXERCISE_MAP.band_lateral_walk.gluteCategory, 'abduction');
+  assert.equal(EXERCISE_MAP.side_lying_abduction.gluteCategory, 'abduction');
+  assert.equal(EXERCISE_MAP.wall_sit.gluteCategory, null);
+  assert.equal(EXERCISE_MAP.jump_squat.gluteCategory, null);
+  assert.equal(EXERCISE_MAP.leg_curl.gluteCategory, null);
+});
+
+test('every generated glute day contains one exercise from each available category', () => {
+  for (const experience of ['beginner', 'intermediate', 'advanced']) {
+    const { plan, warnings } = generatePlan({ ...base, experience, target: 'glutes', days: [1, 3, 5], weeks: 8, equipment: ['gym'] }, EXERCISES);
+    assert.equal(warnings.length, 0, `${experience}: ${warnings.join()}`);
+    assert.equal(plan.sessions.length, 3);
+    const firstOf = Object.fromEntries(GLUTE_CATS.map((c) => [c, []]));
+    for (const s of plan.sessions) {
+      const have = categoriesOf(s);
+      const ids = s.items.map((i) => i.exId);
+      assert.equal(new Set(ids).size, ids.length, `${experience} ${s.label} repeats ${ids.join(',')}`);
+      for (const c of GLUTE_CATS) assert.ok(have.includes(c), `${experience} ${s.label} missing ${c}: ${have.join(',')}`);
+      assert.equal(s.focus, 'Balanced glutes');
+      for (const c of GLUTE_CATS) firstOf[c].push(s.items.find((i) => EXERCISE_MAP[i.exId].gluteCategory === c).exId);
+    }
+    for (const c of GLUTE_CATS) {
+      assert.ok(new Set(firstOf[c]).size >= 2, `${experience} ${c} did not vary across days: ${firstOf[c].join(', ')}`);
+    }
+  }
+  // Home equipment still covers every category, and days still differ inside a category.
+  const { plan: home, warnings: homeWarnings } = generatePlan({ ...base, target: 'glutes', days: [1, 3, 5], weeks: 4, equipment: ['band'] }, EXERCISES);
+  assert.equal(homeWarnings.length, 0, homeWarnings.join());
+  const homeThrusts = [];
+  const homeSquats = [];
+  for (const s of home.sessions) {
+    const have = categoriesOf(s);
+    assert.ok(!s.items.some((i) => i.exId === 'jump_squat'));
+    for (const c of GLUTE_CATS) assert.ok(have.includes(c), `band ${s.label} missing ${c}: ${have.join(',')}`);
+    homeThrusts.push(s.items.find((i) => EXERCISE_MAP[i.exId].gluteCategory === 'thrust').exId);
+    homeSquats.push(s.items.find((i) => EXERCISE_MAP[i.exId].gluteCategory === 'squat_lunge').exId);
+  }
+  assert.ok(new Set(homeThrusts).size >= 2, homeThrusts.join(', '));
+  assert.equal(new Set(homeSquats).size, 3, homeSquats.join(', '));
+});
+
+test('glute days respect bad knees and skip a category with no eligible exercise', () => {
+  const { plan } = generatePlan({ ...base, target: 'glutes', days: [1, 3, 5], weeks: 4, equipment: ['gym'], limitations: ['knees'] }, EXERCISES);
+  for (const s of plan.sessions) {
+    const have = new Set(categoriesOf(s));
+    for (const c of GLUTE_CATS) assert.ok(have.has(c), `${s.label} ${[...have].join(',')}`);
+    for (const it of s.items) assert.ok(EXERCISE_MAP[it.exId].stress.knee < 2, it.exId);
+  }
+  const wiped = EXERCISES.filter((e) => e.gluteCategory === 'hinge').map((e) => e.id);
+  const { plan: sparse } = generatePlan({ ...base, target: 'glutes', days: [1, 3], weeks: 4, equipment: ['gym'], excluded: wiped }, EXERCISES);
+  assert.equal(sparse.sessions.length, 2);
+  for (const s of sparse.sessions) {
+    assert.ok(s.items.length >= 3, `${s.label} has ${s.items.length}`);
+    const have = new Set(categoriesOf(s));
+    assert.equal(have.has('hinge'), false);
+    assert.ok(have.has('thrust') && have.has('squat_lunge') && have.has('abduction'), [...have].join(','));
+    for (const it of s.items) assert.equal(EXERCISE_MAP[it.exId].gluteCategory === 'hinge', false);
+  }
+  // All-lower-body keeps its own mix (leg isolation / calves), not the glute-day template.
+  const { plan: lower } = generatePlan({ ...base, target: 'lower', days: [1, 3, 5], weeks: 8, equipment: ['gym'] }, EXERCISES);
+  const patterns = new Set(lower.sessions.flatMap((s) => s.items.map((i) => EXERCISE_MAP[i.exId].pattern)));
+  assert.ok(patterns.has('squat') && patterns.has('hinge') && patterns.has('leg_iso'), [...patterns].join(','));
+  assert.notEqual(lower.sessions[0].focus, 'Balanced glutes');
+});
+
 test('double progression: reps climb, then weight increases, week by week', () => {
   const plan = { weeks: 8, deload: false };
   const item = { mode: 'double', sets: 3, repMin: 8, repMax: 12, repStep: 2, weight: 100, inc: 10, rest: 90 };
