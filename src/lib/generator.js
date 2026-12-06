@@ -1,0 +1,361 @@
+import { evaluateExercise } from './limitations.js';
+import { expandEquipment, hasEquipment } from './equipment.js';
+import { uid } from './util.js';
+
+export const EXPERIENCE = [
+  { id: 'beginner', label: 'Beginner', note: '< 6 months of consistent lifting' },
+  { id: 'intermediate', label: 'Intermediate', note: '6 months – 2 years' },
+  { id: 'advanced', label: 'Advanced', note: '2+ years, confident technique' },
+];
+
+export const DEFAULT_DAYS = { 1: [1], 2: [2, 4], 3: [1, 3, 5], 4: [1, 2, 4, 5], 5: [1, 2, 3, 4, 5], 6: [1, 2, 3, 4, 5, 6], 7: [0, 1, 2, 3, 4, 5, 6] };
+
+// Generator slot templates: each slot lists acceptable movement patterns.
+export const SLOTS = {
+  glutes: [['thrust'], ['squat', 'lunge'], ['abduction'], ['hinge'], ['glute_iso', 'abduction'], ['lunge', 'thrust']],
+  lower: [['squat'], ['hinge'], ['lunge'], ['thrust', 'glute_iso'], ['leg_iso'], ['calf']],
+  core: [['core_anti'], ['core_flex'], ['core_rot'], ['carry', 'core_anti'], ['core_flex', 'core_rot']],
+  upper: [['push_h'], ['pull_h'], ['push_v'], ['pull_v'], ['curl', 'ext', 'raise'], ['rear', 'ext', 'curl']],
+  back: [['pull_v'], ['pull_h'], ['pull_h', 'pull_v'], ['rear'], ['pull_v', 'pull_h'], ['hinge', 'carry']],
+  chest: [['push_h'], ['push_h'], ['fly'], ['push_h', 'fly'], ['ext']],
+  shoulders: [['push_v'], ['raise'], ['rear'], ['push_v', 'raise'], ['raise', 'rear']],
+  arms: [['curl'], ['ext'], ['curl'], ['ext'], ['curl', 'ext']],
+  cardio: [['cardio_steady', 'cardio_interval']],
+  full: [['squat', 'lunge'], ['push_h', 'push_v'], ['hinge', 'thrust'], ['pull_h', 'pull_v'], ['core_anti', 'core_flex', 'core_rot', 'carry'], ['lunge', 'raise', 'curl', 'ext']],
+};
+
+const AREA_TITLE = {
+  glutes: 'Glutes', lower: 'Lower body', core: 'Core', upper: 'Upper body', back: 'Back', chest: 'Chest',
+  shoulders: 'Shoulders', arms: 'Arms', cardio: 'Cardio', full: 'Full body',
+};
+const SESSION_FOCUS = {
+  glutes: ['Thrust focus', 'Squat & lunge focus', 'Hinge & abduction focus'],
+  lower: ['Squat focus', 'Hinge focus', 'Single-leg focus'],
+  upper: ['Push & pull', 'Pull emphasis', 'Push emphasis'],
+  cardio: ['Steady state', 'Intervals'],
+};
+const EXP_FACTOR = { beginner: 0.6, intermediate: 1, advanced: 1.3 };
+const LB_PER_KG = 2.20462;
+const LOWER = new Set(['squat', 'hinge', 'thrust', 'lunge']);
+
+export function roundLoad(value, unit = 'lb') {
+  if (!value || value <= 0) return 0;
+  const step = unit === 'kg' ? (value < 10 ? 1 : 2.5) : value < 20 ? 2.5 : 5;
+  return Math.max(step, Math.round(value / step) * step);
+}
+
+export function suggestedStartLoad(ex, { experience = 'intermediate', bodyweight, unit = 'lb' } = {}) {
+  if (!ex.load) return 0;
+  const f = EXP_FACTOR[experience] ?? 1;
+  let v;
+  if (bodyweight && bodyweight > 0 && ex.load.ratio > 0) v = ex.load.ratio * bodyweight * f;
+  else v = (unit === 'kg' ? ex.load.lb / LB_PER_KG : ex.load.lb) * f;
+  return roundLoad(v, unit);
+}
+
+export function defaultIncrement(ex, unit = 'lb') {
+  const kg = unit === 'kg';
+  if (ex.role === 'isolation') return kg ? 1 : 2.5;
+  const heavy = ex.equip.some((g) => g.some((x) => ['barbell', 'smith', 'machine'].includes(x)));
+  if (LOWER.has(ex.pattern) && ex.role === 'compound') return heavy ? (kg ? 5 : 10) : kg ? 2.5 : 5;
+  return kg ? 2.5 : 5;
+}
+
+/** Build the default prescription for one exercise. */
+export function prescribe(ex, ctx = {}) {
+  const exp = ctx.experience || 'intermediate';
+  const unit = ctx.unit || 'lb';
+  const lvl = { beginner: 0, intermediate: 1, advanced: 2 }[exp] ?? 1;
+  const longPlan = (ctx.weeks || 0) >= 8;
+  const base = { id: uid('it'), exId: ex.id, rest: 60, notes: '' };
+  if (ex.type === 'w') {
+    const r = {
+      compound: [[3, 8, 12], [3, 6, 10], [4, 6, 10]],
+      accessory: [[3, 10, 14], [3, 8, 12], [3, 8, 12]],
+      isolation: [[2, 12, 16], [3, 10, 15], [3, 10, 15]],
+    }[ex.role][lvl];
+    const [sets, repMin, repMax] = r;
+    return {
+      ...base,
+      mode: 'double',
+      sets,
+      repMin,
+      repMax,
+      repStep: 2,
+      weight: suggestedStartLoad(ex, ctx),
+      inc: defaultIncrement(ex, unit),
+      rest: ex.role === 'compound' ? (lvl === 0 ? 90 : 120) : ex.role === 'accessory' ? 75 : 60,
+      addSet: longPlan && ex.role !== 'isolation',
+    };
+  }
+  if (ex.type === 'bw') {
+    const reps = ex.role === 'compound' ? [5, 8, 12][lvl] : [10, 12, 15][lvl];
+    return { ...base, mode: 'reps', sets: 3, repMin: reps, repStep: ex.role === 'isolation' ? 2 : 1, repCap: 20, rest: ex.role === 'compound' ? 90 : 45, weight: 0 };
+  }
+  if (ex.type === 't') {
+    return { ...base, mode: 'time', sets: 3, seconds: [20, 30, 40][lvl], secStep: 5, secCap: 120, rest: 45, weight: ex.load ? suggestedStartLoad(ex, ctx) : 0 };
+  }
+  if (ex.type === 'c') {
+    return { ...base, mode: 'cardio', sets: 1, minutes: [15, 20, 30][lvl], minStep: 2, minCap: 60, rest: 0, intensity: 'Conversational pace (RPE 5–6)' };
+  }
+  // ci — intervals
+  return { ...base, mode: 'intervals', sets: 1, rounds: [6, 8, 10][lvl], roundStep: 1, roundCap: 16, workSec: [20, 30, 30][lvl], restSec: [40, 30, 30][lvl], rest: 0, intensity: 'Hard effort (RPE 8) on work bouts' };
+}
+
+/** Deload weeks: every 4th week (not the final week) on plans of 6+ weeks when enabled. */
+export function isDeloadWeek(plan, week) {
+  return !!plan.deload && plan.weeks >= 6 && week % 4 === 0 && week < plan.weeks;
+}
+
+export function progressionIndex(plan, week) {
+  let p = 0;
+  for (let w = 1; w < week; w++) if (!isDeloadWeek(plan, w)) p++;
+  return p;
+}
+
+/**
+ * Compute the target for an item in a given week.
+ * Returns { week, deload, sets, reps, weight, seconds, minutes, rounds, workSec, restSec, summary }
+ */
+export function weekTarget(item, plan, week, unit = 'lb') {
+  const deload = isDeloadWeek(plan, week);
+  const p = progressionIndex(plan, week);
+  const adj = item.adjust || 0;
+  const t = { week, deload, sets: item.sets, rest: item.rest };
+  if (item.mode === 'double' || item.mode === 'load') {
+    let reps;
+    let weight;
+    if (item.mode === 'load') {
+      reps = item.repMin;
+      weight = item.weight + p * item.inc;
+    } else {
+      const step = Math.max(1, item.repStep || 1);
+      const levels = Math.floor((item.repMax - item.repMin) / step) + 1;
+      reps = item.repMin + (p % levels) * step;
+      weight = item.weight + Math.floor(p / levels) * item.inc;
+    }
+    weight += adj;
+    let sets = item.sets;
+    if (item.addSet && week > Math.ceil(plan.weeks / 2) && sets < 5) sets += 1;
+    if (deload) {
+      weight = roundLoad(weight * 0.9, unit);
+      sets = Math.max(2, sets - 1);
+      reps = item.repMin;
+    }
+    Object.assign(t, { sets, reps, weight: Math.max(0, weight) });
+    t.summary = `${sets} × ${reps}${weight ? ` @ ${fmtW(t.weight, unit)}` : ''}`;
+  } else if (item.mode === 'reps') {
+    let reps = item.repMin + p * (item.repStep || 1);
+    let sets = item.sets;
+    const cap = item.repCap || 25;
+    while (reps > cap && sets < 5) {
+      sets += 1;
+      reps = Math.max(item.repMin, reps - Math.round(cap * 0.3));
+    }
+    reps = Math.min(reps, cap);
+    if (deload) {
+      sets = Math.max(2, sets - 1);
+      reps = item.repMin;
+    }
+    Object.assign(t, { sets, reps, weight: item.weight || 0 });
+    t.summary = `${sets} × ${reps}${item.weight ? ` @ ${fmtW(item.weight, unit)}` : ''}`;
+  } else if (item.mode === 'time') {
+    let seconds = Math.min(item.seconds + p * (item.secStep || 5), item.secCap || 120);
+    let sets = item.sets;
+    if (deload) {
+      seconds = item.seconds;
+      sets = Math.max(2, sets - 1);
+    }
+    Object.assign(t, { sets, seconds, weight: item.weight || 0 });
+    t.summary = `${sets} × ${seconds}s${item.weight ? ` @ ${fmtW(item.weight, unit)}` : ''}`;
+  } else if (item.mode === 'cardio') {
+    let minutes = Math.min(item.minutes + p * (item.minStep || 2), item.minCap || 60);
+    if (deload) minutes = Math.round(minutes * 0.7);
+    Object.assign(t, { sets: 1, minutes });
+    t.summary = `${minutes} min`;
+  } else if (item.mode === 'intervals') {
+    let rounds = Math.min(item.rounds + p * (item.roundStep || 1), item.roundCap || 16);
+    if (deload) rounds = Math.max(4, Math.round(rounds * 0.6));
+    Object.assign(t, { sets: 1, rounds, workSec: item.workSec, restSec: item.restSec });
+    t.summary = `${rounds} × ${item.workSec}s on / ${item.restSec}s off`;
+  }
+  if (deload) t.summary += ' · deload';
+  return t;
+}
+
+export function fmtW(w, unit = 'lb') {
+  return `${Number.isInteger(w) ? w : w.toFixed(1)} ${unit}`;
+}
+
+/** Candidate pool after equipment, limitation, exclusion and experience filtering. */
+export function buildPool(exercises, opts) {
+  const avail = expandEquipment(opts.equipment);
+  const maxDiff = opts.experience === 'beginner' ? 2 : 3;
+  const out = [];
+  const rejected = [];
+  for (const ex of exercises) {
+    if (!hasEquipment(ex, avail)) continue;
+    const ev = evaluateExercise(ex, opts);
+    if (!ev.allowed) { rejected.push({ ex, reasons: ev.reasons }); continue; }
+    if (ex.difficulty > maxDiff) { rejected.push({ ex, reasons: ['Too advanced for the selected experience level'] }); continue; }
+    out.push(ex);
+  }
+  return { pool: out, rejected };
+}
+
+function scoreFor(ex, target, opts, slotIdx, usedElsewhere) {
+  let s = 0;
+  if (ex.areas.includes(target)) s += 10;
+  if ((opts.favorites || []).includes(ex.id)) s += 6;
+  if (slotIdx < 2 && ex.role === 'compound') s += 3;
+  if (slotIdx >= 2 && ex.role !== 'compound') s += 1;
+  const exp = opts.experience || 'intermediate';
+  if (exp === 'beginner') s -= (ex.difficulty - 1) * 3;
+  if (exp === 'intermediate') s -= ex.difficulty === 3 ? 2 : 0;
+  if (exp === 'advanced') s += ex.difficulty === 1 && ex.role === 'compound' ? -1 : 0;
+  if (ex.type === 'w' && exp !== 'beginner') s += 1.5;
+  if (ex.type === 'w' && exp === 'beginner') s += 0.5;
+  if (usedElsewhere.has(ex.id)) s -= 4;
+  const avail = opts._avail;
+  if (avail) {
+    const needs = ex.equip.flat().filter((g) => g !== 'bodyweight');
+    if (needs.length) s += 1;
+    const hasWeights = ['dumbbell', 'barbell', 'cable', 'machine', 'smith', 'kettlebell'].some((k) => avail.has(k));
+    const bandOnly = ex.equip.every((grp) => grp.every((g) => g === 'band'));
+    if (hasWeights && bandOnly && exp !== 'beginner') s -= 3;
+  }
+  return s;
+}
+
+export function exercisesPerSession(target, experience) {
+  if (target === 'cardio') return 1;
+  const n = { beginner: 4, intermediate: 5, advanced: 6 }[experience] ?? 5;
+  return Math.min(n, SLOTS[target].length);
+}
+
+/**
+ * Generate a plan.
+ * opts: { name, target, days, weeks, equipment, experience, bodyweight, unit, deload, limitations, excluded, favorites, startDate }
+ * exercises: full library (built-in + custom)
+ */
+export function generatePlan(opts, exercises) {
+  const target = opts.target || 'full';
+  const days = [...(opts.days?.length ? opts.days : DEFAULT_DAYS[opts.frequency || 3])].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7));
+  const weeks = Math.max(1, Number(opts.weeks) || 4);
+  const { pool, rejected } = buildPool(exercises, opts);
+  const scoreOpts = { ...opts, _avail: expandEquipment(opts.equipment) };
+  const nTemplates = target === 'cardio' ? Math.min(days.length, 2) : Math.min(days.length, 3);
+  const perSession = exercisesPerSession(target, opts.experience);
+  const slots = SLOTS[target] || SLOTS.full;
+  const usedAll = new Set();
+  const sessions = [];
+  const warnings = [];
+  for (let t = 0; t < nTemplates; t++) {
+    const used = new Set();
+    const items = [];
+    // rotate the slot order slightly per template so each day has a different lead pattern
+    const order = slots.slice(0, perSession);
+    const rotated = target === 'cardio' ? [[t % 2 === 0 ? 'cardio_steady' : 'cardio_interval'], ['cardio_steady', 'cardio_interval']] : t === 0 ? order : [...order.slice(t % order.length), ...order.slice(0, t % order.length)];
+    for (let si = 0; si < rotated.length && items.length < perSession; si++) {
+      const patterns = rotated[si];
+      let cands = pool.filter((ex) => patterns.includes(ex.pattern) && !used.has(ex.id));
+      if (!cands.length && target !== 'full') cands = pool.filter((ex) => ex.areas.includes(target) && !used.has(ex.id));
+      if (!cands.length) continue;
+      cands.sort((a, b) => scoreFor(b, target, scoreOpts, si, usedAll) - scoreFor(a, target, scoreOpts, si, usedAll) || a.name.localeCompare(b.name));
+      const ex = cands[0];
+      used.add(ex.id);
+      items.push(prescribe(ex, { ...opts, weeks }));
+    }
+    const ROLE_ORDER = { compound: 0, accessory: 1, isolation: 2 };
+    const byId = Object.fromEntries(pool.map((e) => [e.id, e]));
+    items.sort((a, b) => ROLE_ORDER[byId[a.exId].role] - ROLE_ORDER[byId[b.exId].role]);
+    for (const it of items) usedAll.add(it.exId);
+    if (items.length < perSession) warnings.push(`Day ${String.fromCharCode(65 + t)} only has ${items.length} exercise(s) — add equipment or relax limitations for more options.`);
+    const focus = SESSION_FOCUS[target]?.[t];
+    sessions.push({ id: uid('s'), label: `Day ${String.fromCharCode(65 + t)}`, focus: focus || AREA_TITLE[target], items });
+  }
+  return {
+    plan: {
+      id: uid('plan'),
+      name: opts.name?.trim() || `${AREA_TITLE[target]} · ${days.length}x/week`,
+      target,
+      days,
+      weeks,
+      startDate: opts.startDate,
+      equipment: opts.equipment || [],
+      experience: opts.experience || 'intermediate',
+      deload: opts.deload ?? weeks >= 6,
+      active: true,
+      color: opts.color || '#e85d75',
+      sessions,
+      createdAt: Date.now(),
+    },
+    rejected,
+    warnings,
+    poolSize: pool.length,
+  };
+}
+
+/** Alternatives for swapping: same pattern first, then same area; filtered like the generator. */
+export function swapOptions(item, plan, exercises, opts) {
+  const current = exercises.find((e) => e.id === item.exId);
+  const { pool } = buildPool(exercises, { ...opts, equipment: plan.equipment, experience: 'advanced' });
+  const list = pool.filter((e) => e.id !== item.exId);
+  if (!current) return list;
+  const same = list.filter((e) => e.pattern === current.pattern);
+  const area = list.filter((e) => e.pattern !== current.pattern && e.areas.some((a) => current.areas.includes(a)));
+  return [...same, ...area];
+}
+
+/** Estimated 1RM (Epley). */
+export const e1rm = (w, reps) => (w > 0 && reps > 0 ? w * (1 + reps / 30) : 0);
+
+/**
+ * Turn the planned target + last logged performance into a suggestion.
+ * lastSets: [{ weight, reps, seconds, minutes, rounds }]
+ */
+export function suggestNext(item, target, last, unit = 'lb') {
+  if (!last || !last.sets?.length) return { ...target, status: 'planned', note: 'Planned target for this week' };
+  const sets = last.sets.filter((s) => s.done !== false);
+  if (!sets.length) return { ...target, status: 'planned', note: 'Planned target for this week' };
+  const lastTarget = last.target || {};
+  if (item.mode === 'double' || item.mode === 'load' || item.mode === 'reps') {
+    const goalReps = lastTarget.reps ?? target.reps;
+    const lastW = Math.max(...sets.map((s) => Number(s.weight) || 0));
+    const hit = sets.length >= (lastTarget.sets || 1) && sets.every((s) => (Number(s.reps) || 0) >= goalReps);
+    const avgShort = sets.reduce((a, s) => a + Math.max(0, goalReps - (Number(s.reps) || 0)), 0) / sets.length;
+    if (hit) {
+      if (target.deload) return { ...target, status: 'deload', note: 'Deload week — keep it light even though you hit every rep' };
+      // Planned target already harder than last time → follow plan.
+      const harder = target.weight > lastW || (target.weight === lastW && target.reps > goalReps);
+      if (harder) return { ...target, status: 'progress', note: `You hit every rep last time — progress to ${target.summary}` };
+      if (item.mode === 'reps') return { ...target, reps: goalReps + (item.repStep || 1), status: 'progress', note: 'All reps hit — add a rep per set' };
+      const top = item.mode === 'double' && goalReps + (item.repStep || 2) <= item.repMax;
+      if (top) return { ...target, weight: lastW, reps: goalReps + (item.repStep || 2), status: 'progress', note: 'All reps hit — add reps at the same weight' };
+      return { ...target, weight: lastW + item.inc, reps: item.repMin, status: 'progress', note: `All reps hit — add ${fmtW(item.inc, unit)}` };
+    }
+    if (avgShort >= 3 && lastW > 0) {
+      return { ...target, weight: roundLoad(lastW * 0.9, unit), reps: goalReps, status: 'reduce', note: `Missed several reps — drop ~10% to ${fmtW(roundLoad(lastW * 0.9, unit), unit)} and rebuild` };
+    }
+    return { ...target, weight: lastW || target.weight, reps: goalReps, status: 'hold', note: `Missed some reps last time — hold ${lastW ? fmtW(lastW, unit) : 'here'} × ${goalReps} until you hit them all` };
+  }
+  if (item.mode === 'time') {
+    const goal = lastTarget.seconds ?? target.seconds;
+    const hit = sets.every((s) => (Number(s.seconds) || 0) >= goal);
+    if (hit) return { ...target, seconds: Math.max(target.seconds, goal + (item.secStep || 5)), status: 'progress', note: 'Held every set — add time' };
+    return { ...target, seconds: goal, status: 'hold', note: 'Hold this duration until every set is complete' };
+  }
+  if (item.mode === 'cardio') {
+    const goal = lastTarget.minutes ?? target.minutes;
+    const done = Math.max(...sets.map((s) => Number(s.minutes) || 0));
+    if (done >= goal) return { ...target, minutes: Math.max(target.minutes, goal + (item.minStep || 2)), status: 'progress', note: 'Completed last time — add a couple of minutes' };
+    return { ...target, minutes: goal, status: 'hold', note: 'Repeat last week’s duration' };
+  }
+  if (item.mode === 'intervals') {
+    const goal = lastTarget.rounds ?? target.rounds;
+    const done = Math.max(...sets.map((s) => Number(s.rounds) || 0));
+    if (done >= goal) return { ...target, rounds: Math.max(target.rounds, goal + 1), status: 'progress', note: 'All rounds done — add one' };
+    return { ...target, rounds: goal, status: 'hold', note: 'Repeat last week’s rounds' };
+  }
+  return { ...target, status: 'planned', note: '' };
+}

@@ -1,0 +1,28 @@
+{
+  "errors": [],
+  "notes": [
+    "Today (Mon) shows 2 plan sessions",
+    "pose analysis: ok",
+    "form videos after in-app recording: 2"
+  ],
+  "pose": {
+    "metrics": [
+      "Min knee angle51°",
+      "Torso lean at bottom27°",
+      "Knee/ankle width at bottom1.52"
+    ],
+    "feedback": [
+      "Depth: about parallel or below (knee ≈ 51°).",
+      "Torso angle looks controlled (27° from vertical).",
+      "Knees track roughly over the feet (front-view check)."
+    ],
+    "meta": "2 reps detected · 72 frames"
+  },
+  "suggestions": [
+    "You hit every rep last time — progress to 3 × 8 @ 125 lb",
+    "Missed some reps last time — hold 20 lb × 6 until you hit them all",
+    "You hit every rep last time — progress to 3 × 10 @ 40 lb",
+    "You hit every rep last time — progress to 3 × 12 @ 70 lb",
+    "You hit every rep last time — progress to 3 × 12 @ 15 lb"
+  ]
+}

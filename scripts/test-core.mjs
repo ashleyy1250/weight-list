@@ -1,0 +1,226 @@
+// Core logic tests: plan generation, progression math, limitation filtering, multi-plan schedule.
+import assert from 'node:assert/strict';
+import { EXERCISES, EXERCISE_MAP } from '../src/data/exercises.js';
+import { generatePlan, weekTarget, isDeloadWeek, suggestNext, buildPool, swapOptions, suggestedStartLoad, e1rm, SLOTS } from '../src/lib/generator.js';
+import { evaluateExercise, suggestFromText } from '../src/lib/limitations.js';
+import { dueOn, weekSchedule, planWeekOn } from '../src/lib/schedule.js';
+import { hasEquipment } from '../src/lib/equipment.js';
+import { analyzeFrames, angle, countReps } from '../src/lib/poseMath.js';
+
+let passed = 0;
+const results = [];
+function test(name, fn) {
+  try { fn(); passed++; results.push(['ok', name]); console.log('  ✓', name); }
+  catch (e) { results.push(['FAIL', name]); console.error('  ✗', name, '\n   ', e.message); process.exitCode = 1; }
+}
+const base = { experience: 'intermediate', unit: 'lb', bodyweight: 150, limitations: [], excluded: [], favorites: [], startDate: '2026-11-16' };
+
+console.log(`Library: ${EXERCISES.length} exercises`);
+
+test('library has 80–140 exercises, each with cues and valid fields', () => {
+  assert.ok(EXERCISES.length >= 80 && EXERCISES.length <= 140);
+  for (const e of EXERCISES) {
+    assert.ok(e.cues.length >= 2, e.id + ' cues');
+    assert.ok(['w', 'bw', 't', 'c', 'ci'].includes(e.type), e.id + ' type');
+    if (e.type === 'w') assert.ok(e.load, e.id + ' needs load');
+    assert.ok(e.youtube.startsWith('https://www.youtube.com/results?search_query='));
+  }
+});
+
+test('every target area generates a full plan with a full gym', () => {
+  for (const target of Object.keys(SLOTS)) {
+    const { plan, warnings } = generatePlan({ ...base, target, days: [1, 3, 5], weeks: 8, equipment: ['gym'] }, EXERCISES);
+    assert.equal(plan.sessions.length, target === 'cardio' ? 2 : 3, target);
+    for (const s of plan.sessions) assert.ok(s.items.length >= (target === 'cardio' ? 1 : 4), `${target} ${s.label} has ${s.items.length}`);
+    assert.equal(warnings.length, 0, target + ' ' + warnings.join());
+  }
+});
+
+test('generated exercises respect available equipment (home: bodyweight + bands)', () => {
+  const { plan } = generatePlan({ ...base, target: 'glutes', days: [1, 3, 5], weeks: 4, equipment: ['band'] }, EXERCISES);
+  for (const s of plan.sessions) for (const it of s.items) assert.ok(hasEquipment(EXERCISE_MAP[it.exId], ['band']), it.exId);
+});
+
+test('sessions are varied (Day A ≠ Day B)', () => {
+  const { plan } = generatePlan({ ...base, target: 'glutes', days: [1, 3, 5], weeks: 8, equipment: ['gym'] }, EXERCISES);
+  const a = plan.sessions[0].items.map((i) => i.exId).join();
+  const b = plan.sessions[1].items.map((i) => i.exId).join();
+  assert.notEqual(a, b);
+});
+
+test('double progression: reps climb, then weight increases, week by week', () => {
+  const plan = { weeks: 8, deload: false };
+  const item = { mode: 'double', sets: 3, repMin: 8, repMax: 12, repStep: 2, weight: 100, inc: 10, rest: 90 };
+  const t = [1, 2, 3, 4, 5, 6].map((w) => weekTarget(item, plan, w));
+  assert.deepEqual(t.map((x) => x.reps), [8, 10, 12, 8, 10, 12]);
+  assert.deepEqual(t.map((x) => x.weight), [100, 100, 100, 110, 110, 110]);
+});
+
+test('deload weeks: every 4th week on 6+ week plans, not the last week; lighter targets', () => {
+  const plan = { weeks: 12, deload: true };
+  assert.deepEqual([...Array(12)].map((_, i) => isDeloadWeek(plan, i + 1)).map(Number).join(''), '000100010000');
+  assert.equal(isDeloadWeek({ weeks: 4, deload: true }, 4), false);
+  assert.equal(isDeloadWeek({ weeks: 8, deload: true }, 8), false);
+  const item = { mode: 'double', sets: 4, repMin: 6, repMax: 10, repStep: 2, weight: 200, inc: 10, rest: 120 };
+  const w3 = weekTarget(item, plan, 3);
+  const w4 = weekTarget(item, plan, 4);
+  const w5 = weekTarget(item, plan, 5);
+  assert.ok(w4.deload && w4.weight < w3.weight && w4.sets === 3);
+  assert.equal(w5.weight, 210); // progression resumes after deload (deload weeks don't count)
+});
+
+test('bodyweight reps, timed holds, cardio minutes and intervals all progress', () => {
+  const plan = { weeks: 6, deload: false };
+  assert.equal(weekTarget({ mode: 'reps', sets: 3, repMin: 10, repStep: 1, repCap: 25 }, plan, 4).reps, 13);
+  assert.equal(weekTarget({ mode: 'time', sets: 3, seconds: 30, secStep: 5 }, plan, 3).seconds, 40);
+  assert.equal(weekTarget({ mode: 'cardio', minutes: 20, minStep: 2 }, plan, 6).minutes, 30);
+  assert.equal(weekTarget({ mode: 'intervals', rounds: 8, roundStep: 1, workSec: 30, restSec: 30 }, plan, 3).rounds, 10);
+  // rep cap rolls over into an extra set
+  const capped = weekTarget({ mode: 'reps', sets: 3, repMin: 20, repStep: 2, repCap: 25 }, plan, 5);
+  assert.ok(capped.sets === 4 && capped.reps <= 25);
+});
+
+test('extra set added in second half of 8+ week plans for compounds', () => {
+  const { plan } = generatePlan({ ...base, target: 'lower', days: [1, 4], weeks: 8, equipment: ['gym'] }, EXERCISES);
+  const it = plan.sessions[0].items.find((i) => i.addSet);
+  assert.ok(it);
+  assert.equal(weekTarget(it, plan, 5).sets, it.sets + 1);
+});
+
+test('starting loads scale with bodyweight & experience and round to plates', () => {
+  const hip = EXERCISE_MAP.bb_hip_thrust;
+  const b = suggestedStartLoad(hip, { experience: 'beginner', bodyweight: 150 });
+  const i = suggestedStartLoad(hip, { experience: 'intermediate', bodyweight: 150 });
+  const a = suggestedStartLoad(hip, { experience: 'advanced', bodyweight: 150 });
+  assert.ok(b < i && i < a);
+  assert.equal(i % 5, 0);
+  assert.ok(suggestedStartLoad(hip, { unit: 'kg' }) > 0);
+});
+
+test('bad knees filters high knee-stress moves and explains why', () => {
+  const ev = evaluateExercise(EXERCISE_MAP.bulgarian_split_squat, { limitations: ['knees'] });
+  assert.equal(ev.allowed, false);
+  assert.match(ev.reasons[0], /knee/i);
+  const { plan } = generatePlan({ ...base, target: 'lower', days: [1, 3, 5], weeks: 8, equipment: ['gym'], limitations: ['knees'] }, EXERCISES);
+  for (const s of plan.sessions) for (const it of s.items) assert.ok(EXERCISE_MAP[it.exId].stress.knee < 2, it.exId);
+});
+
+test('no-impact, pregnancy and lower-back limitations filter correctly', () => {
+  const opts = { limitations: ['noImpact'] };
+  assert.equal(evaluateExercise(EXERCISE_MAP.burpees, opts).allowed, false);
+  assert.equal(evaluateExercise(EXERCISE_MAP.jog, opts).allowed, false);
+  assert.equal(evaluateExercise(EXERCISE_MAP.bike_steady, opts).allowed, true);
+  const preg = { limitations: ['pregnancy'] };
+  assert.equal(evaluateExercise(EXERCISE_MAP.crunch, preg).allowed, false);
+  assert.equal(evaluateExercise(EXERCISE_MAP.glute_bridge, preg).allowed, false);
+  assert.equal(evaluateExercise(EXERCISE_MAP.goblet_squat, preg).allowed, true);
+  assert.equal(evaluateExercise(EXERCISE_MAP.bb_deadlift, { limitations: ['lowerBack'] }).allowed, false);
+  const { plan } = generatePlan({ ...base, target: 'core', days: [2, 4], weeks: 6, equipment: ['gym'], limitations: ['pregnancy'] }, EXERCISES);
+  for (const s of plan.sessions) for (const it of s.items) assert.ok(evaluateExercise(EXERCISE_MAP[it.exId], preg).allowed, it.exId);
+});
+
+test('excluded exercises never appear and favorites are preferred', () => {
+  const { plan: p1 } = generatePlan({ ...base, target: 'glutes', days: [1, 3, 5], weeks: 4, equipment: ['gym'] }, EXERCISES);
+  const first = p1.sessions[0].items[0].exId;
+  const { plan: p2, rejected } = generatePlan({ ...base, target: 'glutes', days: [1, 3, 5], weeks: 4, equipment: ['gym'], excluded: [first] }, EXERCISES);
+  assert.ok(!p2.sessions.flatMap((s) => s.items).some((i) => i.exId === first));
+  assert.ok(rejected.some((r) => r.ex.id === first && /excluded/.test(r.reasons[0])));
+  const { plan: p3 } = generatePlan({ ...base, target: 'glutes', days: [1, 3, 5], weeks: 4, equipment: ['gym'], favorites: ['cable_kickback'] }, EXERCISES);
+  assert.ok(p3.sessions.flatMap((s) => s.items).some((i) => i.exId === 'cable_kickback'));
+});
+
+test('swap options respect limitations and prefer same movement pattern', () => {
+  const { plan } = generatePlan({ ...base, target: 'lower', days: [1, 3], weeks: 4, equipment: ['gym'] }, EXERCISES);
+  const squatItem = plan.sessions[0].items.find((i) => EXERCISE_MAP[i.exId].pattern === 'squat');
+  const opts = swapOptions(squatItem, plan, EXERCISES, { limitations: ['knees'] });
+  assert.equal(opts[0].pattern, 'squat');
+  assert.ok(opts.every((e) => e.stress.knee < 2));
+});
+
+test('logged performance informs suggestion (hit → progress, miss → hold, big miss → reduce)', () => {
+  const item = { mode: 'double', sets: 3, repMin: 8, repMax: 12, repStep: 2, weight: 100, inc: 10 };
+  const plan = { weeks: 8, deload: false };
+  const target = weekTarget(item, plan, 2); // 3×10 @100
+  const hit = suggestNext(item, target, { target: weekTarget(item, plan, 1), sets: [{ weight: 100, reps: 8 }, { weight: 100, reps: 8 }, { weight: 100, reps: 9 }] });
+  assert.equal(hit.status, 'progress');
+  const miss = suggestNext(item, target, { target: weekTarget(item, plan, 1), sets: [{ weight: 100, reps: 8 }, { weight: 100, reps: 7 }, { weight: 100, reps: 6 }] });
+  assert.equal(miss.status, 'hold');
+  assert.equal(miss.weight, 100);
+  assert.equal(miss.reps, 8);
+  const bad = suggestNext(item, target, { target: weekTarget(item, plan, 1), sets: [{ weight: 100, reps: 4 }, { weight: 100, reps: 4 }, { weight: 100, reps: 3 }] });
+  assert.equal(bad.status, 'reduce');
+  assert.equal(bad.weight, 90);
+});
+
+test('multiple plans combine into one weekly schedule and Today view', () => {
+  const lib = EXERCISES;
+  const glutes = generatePlan({ ...base, target: 'glutes', days: [1, 3, 5], weeks: 8, equipment: ['gym'] }, lib).plan;
+  const abs = generatePlan({ ...base, target: 'core', days: [2, 4], weeks: 8, equipment: ['gym'] }, lib).plan;
+  const cardio = generatePlan({ ...base, target: 'cardio', days: [6], weeks: 8, equipment: ['gym'] }, lib).plan;
+  const plans = [glutes, abs, cardio];
+  const week = weekSchedule(plans, new Date(2026, 10, 18)); // Wed Nov 18 2026
+  assert.deepEqual(week.map((d) => d.due.length), [1, 1, 1, 1, 1, 1, 0]);
+  assert.deepEqual(week.map((d) => d.due.map((x) => x.plan.target).join('+')), ['glutes', 'core', 'glutes', 'core', 'glutes', 'cardio', '']);
+  // Mon/Wed/Fri rotate Day A/B/C
+  assert.deepEqual([0, 2, 4].map((i) => week[i].due[0].session.label), ['Day A', 'Day B', 'Day C']);
+  // add a second plan on Monday → Today shows both
+  const extra = generatePlan({ ...base, target: 'arms', days: [1], weeks: 4, equipment: ['gym'] }, lib).plan;
+  const mon = dueOn([...plans, extra], new Date(2026, 10, 16));
+  assert.equal(mon.length, 2);
+  assert.ok(mon.every((d) => d.targets.length === d.session.items.length));
+  // paused plans drop out
+  assert.equal(dueOn([{ ...glutes, active: false }], new Date(2026, 10, 16)).length, 0);
+});
+
+test('plan week numbers & range', () => {
+  const plan = { startDate: '2026-11-16', weeks: 4 };
+  assert.equal(planWeekOn(plan, new Date(2026, 10, 16)), 1);
+  assert.equal(planWeekOn(plan, new Date(2026, 10, 23)), 2);
+  assert.equal(planWeekOn(plan, new Date(2026, 11, 13)), 4);
+  assert.equal(planWeekOn(plan, new Date(2026, 11, 14)), null);
+  assert.equal(planWeekOn(plan, new Date(2026, 10, 15)), null);
+});
+
+test('free-text limitation hints', () => {
+  assert.deepEqual(suggestFromText('torn meniscus last year, postpartum 6 months').sort(), ['knees', 'pregnancy']);
+});
+
+test('e1RM (Epley)', () => {
+  assert.equal(Math.round(e1rm(100, 10)), 133);
+});
+
+// Synthetic side-view squat: knee bends from ~175° to a target depth and back, twice.
+function squatFrames(minKnee, torsoLean = 20) {
+  const frames = [];
+  const seq = [];
+  for (let r = 0; r < 2; r++) for (let i = 0; i <= 20; i++) seq.push(Math.abs(Math.cos((i / 20) * Math.PI)));
+  seq.forEach((u, idx) => {
+    const knee = minKnee + (175 - minKnee) * u; // u=1 standing, 0 bottom
+    const ankle = { x: 200, y: 400 };
+    const kneeP = { x: 230, y: 320 };
+    // thigh direction rotated so that hip-knee-ankle angle == knee
+    const shin = Math.atan2(ankle.y - kneeP.y, ankle.x - kneeP.x);
+    const th = shin + (knee * Math.PI) / 180;
+    const hip = { x: kneeP.x + 85 * Math.cos(th), y: kneeP.y + 85 * Math.sin(th) };
+    const lean = (torsoLean * Math.PI) / 180;
+    const sh = { x: hip.x + 120 * Math.sin(lean), y: hip.y - 120 * Math.cos(lean) };
+    const k = (name, p) => ({ name, x: p.x, y: p.y, score: 0.9 });
+    frames.push({ t: idx / 10, pose: { keypoints: [k('left_ankle', ankle), k('left_knee', kneeP), k('left_hip', hip), k('left_shoulder', sh)] } });
+  });
+  return frames;
+}
+
+test('pose heuristics: squat depth, reps and lean from synthetic keypoints', () => {
+  assert.equal(Math.round(angle({ x: 0, y: 1 }, { x: 0, y: 0 }, { x: 1, y: 0 })), 90);
+  assert.equal(countReps([170, 120, 170, 120, 170], 130, 155), 2);
+  const deep = analyzeFrames('squat', squatFrames(85));
+  assert.equal(deep.reps, 2);
+  assert.ok(deep.feedback.some((f) => f.level === 'good' && /parallel or below/.test(f.text)));
+  const shallow = analyzeFrames('squat', squatFrames(125, 60));
+  assert.ok(shallow.feedback.some((f) => f.level === 'warn' && /partial range/.test(f.text)));
+  assert.ok(shallow.feedback.some((f) => /forward lean/.test(f.text)));
+  const none = analyzeFrames('squat', []);
+  assert.ok(none.feedback[0].text.includes('Couldn’t see'));
+});
+
+console.log(`\n${passed}/${results.length} tests passed`);

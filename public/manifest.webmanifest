@@ -1,0 +1,1 @@
+{ "name": "Weight List", "short_name": "Weight List", "start_url": "/", "display": "standalone", "background_color": "#f6f5fb", "theme_color": "#1b1736", "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }] }
