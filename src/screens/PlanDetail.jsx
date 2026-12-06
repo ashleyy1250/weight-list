@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import { useApp, Sheet, Stepper, Field, Toggle, Icon, Chip } from '../components/ui.jsx';
 import ExercisePicker from '../components/ExercisePicker.jsx';
-import { isDeloadWeek, prescribe, swapOptions, weekTarget, fmtW } from '../lib/generator.js';
+import { isDeloadWeek, matchesArea, prescribe, swapOptions, weekTarget, fmtW } from '../lib/generator.js';
 import { DAY_SHORT, WEEK_ORDER, fmtDuration } from '../lib/util.js';
 import { PLAN_COLORS } from '../lib/store.js';
-import { AREAS } from '../data/exercises.js';
+import { isSupersetPlan, planAreaLabel, sortSupersetItems, supersetGroups, supersetHeading } from '../lib/plans.js';
 import { uid } from '../lib/util.js';
 
 const MODES = {
@@ -44,17 +44,34 @@ export default function PlanDetail({ id, fresh }) {
   const onPick = (ex) => {
     if (picker.mode === 'swap') {
       const np = prescribe(ex, ctx);
-      updItem(picker.sid, picker.item.id, { ...np, id: picker.item.id, adjust: 0 });
+      updItem(picker.sid, picker.item.id, { ...np, id: picker.item.id, adjust: 0, pair: picker.item.pair, side: picker.item.side });
+    } else if (picker.pair != null) {
+      const item = { ...prescribe(ex, ctx), pair: picker.pair, side: picker.side || 'B' };
+      updSession(picker.sid, (s) => ({ ...s, items: sortSupersetItems([...s.items, item]) }));
+    } else if (isSupersetPlan(plan)) {
+      const session = plan.sessions.find((s) => s.id === picker.sid);
+      const next = Math.max(0, ...(session?.items || []).map((i) => i.pair || 0)) + 1;
+      updSession(picker.sid, (s) => ({ ...s, items: [...s.items, { ...prescribe(ex, ctx), pair: next, side: 'A' }] }));
     } else {
       updSession(picker.sid, (s) => ({ ...s, items: [...s.items, prescribe(ex, ctx)] }));
     }
     setPicker(null);
   };
+  const moveGroup = (sid, pair, dir) => updSession(sid, (s) => {
+    const groups = supersetGroups(s.items);
+    const idx = groups.findIndex((g) => g.pair === pair);
+    const j = idx + dir;
+    if (idx < 0 || j < 0 || j >= groups.length) return s;
+    const next = [...groups];
+    [next[idx], next[j]] = [next[j], next[idx]];
+    return { ...s, items: next.flatMap((g, i) => g.items.map((it) => ({ ...it, pair: i + 1 }))) };
+  });
+  const superset = isSupersetPlan(plan);
 
   return (
     <Sheet
       title={plan.name}
-      subtitle={`${AREAS.find((a) => a.id === plan.target)?.label} · ${plan.days.length}x/week · ${plan.weeks} weeks`}
+      subtitle={`${planAreaLabel(plan)} · ${plan.days.length}x/week · ${plan.weeks} weeks`}
       onClose={pop}
       accent={plan.color}
     >
@@ -76,40 +93,70 @@ export default function PlanDetail({ id, fresh }) {
                 <span className="muted">{s.label}</span>
               </div>
               <ul className="edit-list">
-                {s.items.map((it, idx) => {
-                  const ex = exMap[it.exId];
-                  const t1 = weekTarget(it, plan, 1, unit);
-                  const isOpen = open === it.id;
-                  return (
-                    <li key={it.id} className={isOpen ? 'open' : ''}>
-                      <div className="el-row" onClick={() => setOpen(isOpen ? null : it.id)}>
-                        <span className="num">{idx + 1}</span>
-                        <div className="el-main">
-                          <b>{ex?.name || it.exId}</b>
-                          <small>Wk 1: {t1.summary}{it.rest ? ` · rest ${fmtDuration(it.rest)}` : ''}</small>
-                        </div>
-                        <Icon name={isOpen ? 'up' : 'edit'} size={18} />
+                {(superset ? supersetGroups(s.items) : [{ pair: null, items: s.items }]).map((g, gi) => (
+                  <li key={g.pair ?? `flat-${s.id}`} className="ss-block">
+                    {superset && (
+                      <div className="ss-head row between">
+                        <span className="ss-label">{supersetHeading(g, gi)}</span>
+                        <span className="row gap">
+                          <button className="btn tiny ghost" onClick={() => moveGroup(s.id, g.pair, -1)} disabled={gi === 0} aria-label="Move superset up"><Icon name="up" size={14} /></button>
+                          <button className="btn tiny ghost" onClick={() => moveGroup(s.id, g.pair, 1)} disabled={gi === supersetGroups(s.items).length - 1} aria-label="Move superset down"><Icon name="down" size={14} /></button>
+                        </span>
                       </div>
-                      {isOpen && (
-                        <div className="el-edit">
-                          <ItemFields it={it} unit={unit} onChange={(patch) => updItem(s.id, it.id, patch)} />
-                          <Field label="Notes">
-                            <input value={it.notes || ''} placeholder="e.g. use the blue band, pause at top" onChange={(e) => updItem(s.id, it.id, { notes: e.target.value })} />
-                          </Field>
-                          <div className="row wrap gap">
-                            <button className="btn small ghost" onClick={() => setPicker({ mode: 'swap', sid: s.id, item: it })}><Icon name="swap" size={16} /> Swap</button>
-                            <button className="btn small ghost" onClick={() => move(s.id, idx, -1)} disabled={idx === 0}><Icon name="up" size={16} /></button>
-                            <button className="btn small ghost" onClick={() => move(s.id, idx, 1)} disabled={idx === s.items.length - 1}><Icon name="down" size={16} /></button>
-                            <button className="btn small ghost" onClick={() => push({ type: 'exercise', id: it.exId })}><Icon name="info" size={16} /> Details</button>
-                            <button className="btn small danger" onClick={() => remove(s.id, it.id)}><Icon name="trash" size={16} /> Remove</button>
-                          </div>
-                        </div>
-                      )}
-                    </li>
-                  );
-                })}
+                    )}
+                    <ul className="edit-list">
+                      {g.items.map((it) => {
+                        const ex = exMap[it.exId];
+                        const t1 = weekTarget(it, plan, 1, unit);
+                        const isOpen = open === it.id;
+                        const idx = s.items.findIndex((x) => x.id === it.id);
+                        const tag = superset && it.pair != null ? `${it.side || 'A'}${gi + 1}` : String(idx + 1);
+                        return (
+                          <li key={it.id} className={isOpen ? 'open' : ''}>
+                            <div className="el-row" onClick={() => setOpen(isOpen ? null : it.id)}>
+                              <span className={`num${tag.length > 2 ? ' wide' : ''}`}>{tag}</span>
+                              <div className="el-main">
+                                <b>{ex?.name || it.exId}</b>
+                                <small>Wk 1: {t1.summary}{it.rest ? ` · rest ${fmtDuration(it.rest)}` : ''}</small>
+                              </div>
+                              <Icon name={isOpen ? 'up' : 'edit'} size={18} />
+                            </div>
+                            {isOpen && (
+                              <div className="el-edit">
+                                <ItemFields it={it} unit={unit} onChange={(patch) => updItem(s.id, it.id, patch)} />
+                                <Field label="Notes">
+                                  <input value={it.notes || ''} placeholder="e.g. use the blue band, pause at top" onChange={(e) => updItem(s.id, it.id, { notes: e.target.value })} />
+                                </Field>
+                                <div className="row wrap gap">
+                                  <button className="btn small ghost" onClick={() => setPicker({ mode: 'swap', sid: s.id, item: it })}><Icon name="swap" size={16} /> Swap</button>
+                                  {!superset && <button className="btn small ghost" onClick={() => move(s.id, idx, -1)} disabled={idx === 0}><Icon name="up" size={16} /></button>}
+                                  {!superset && <button className="btn small ghost" onClick={() => move(s.id, idx, 1)} disabled={idx === s.items.length - 1}><Icon name="down" size={16} /></button>}
+                                  <button className="btn small ghost" onClick={() => push({ type: 'exercise', id: it.exId })}><Icon name="info" size={16} /> Details</button>
+                                  <button className="btn small danger" onClick={() => remove(s.id, it.id)}><Icon name="trash" size={16} /> Remove</button>
+                                </div>
+                              </div>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    {superset && g.items.length < 2 && (
+                      <button
+                        className="btn small ghost block"
+                        onClick={() => {
+                          const side = g.items.some((i) => (i.side || 'A') === 'A') ? 'B' : 'A';
+                          setPicker({ mode: 'add', sid: s.id, pair: g.pair, side, area: side === 'B' ? plan.targetB : plan.target });
+                        }}
+                      >
+                        <Icon name="plus" size={16} /> Add the other exercise
+                      </button>
+                    )}
+                  </li>
+                ))}
               </ul>
-              <button className="btn small ghost block" onClick={() => setPicker({ mode: 'add', sid: s.id })}><Icon name="plus" size={16} /> Add exercise</button>
+              <button className="btn small ghost block" onClick={() => setPicker({ mode: 'add', sid: s.id, area: superset ? plan.target : null })}>
+                <Icon name="plus" size={16} /> {superset ? 'Add a superset' : 'Add exercise'}
+              </button>
             </div>
           ))}
           <button
@@ -118,7 +165,7 @@ export default function PlanDetail({ id, fresh }) {
           >
             <Icon name="plus" size={16} /> Add a session day
           </button>
-          <p className="muted small">Sessions rotate across your scheduled days (Day A → B → C…).</p>
+          <p className="muted small">{superset ? 'Do one set of A, one set of B, then rest. Sessions still rotate across your scheduled days (Day A → B → C…).' : 'Sessions rotate across your scheduled days (Day A → B → C…).'}</p>
         </div>
       )}
 
@@ -156,7 +203,9 @@ export default function PlanDetail({ id, fresh }) {
       {picker && (
         <ExercisePicker
           title={picker.mode === 'swap' ? `Swap ${exMap[picker.item.exId]?.name}` : 'Add exercise'}
-          preferred={picker.mode === 'swap' ? swapOptions(picker.item, plan, exercises, { limitations: state.profile.limitations, excluded: state.excluded }).slice(0, 12) : []}
+          preferred={picker.mode === 'swap'
+            ? swapOptions(picker.item, plan, exercises, { limitations: state.profile.limitations, excluded: state.excluded }).slice(0, 12)
+            : picker.area ? exercises.filter((e) => matchesArea(e, picker.area)).slice(0, 12) : []}
           equipment={plan.equipment}
           onPick={onPick}
           onClose={() => setPicker(null)}
@@ -250,9 +299,13 @@ function WeekGrid({ plan, unit, exMap }) {
                 </tr>
               </thead>
               <tbody>
-                {s.items.map((it) => (
+                {s.items.map((it) => {
+                  const groups = isSupersetPlan(plan) ? supersetGroups(s.items) : null;
+                  const gi = groups ? groups.findIndex((g) => g.pair === it.pair) : -1;
+                  const tag = gi >= 0 ? `${it.side || 'A'}${gi + 1} · ` : '';
+                  return (
                   <tr key={it.id}>
-                    <th className="sticky">{exMap[it.exId]?.name}</th>
+                    <th className="sticky">{tag}{exMap[it.exId]?.name}</th>
                     {weeks.map((w) => {
                       const t = weekTarget(it, plan, w, unit);
                       return (
@@ -262,7 +315,8 @@ function WeekGrid({ plan, unit, exMap }) {
                       );
                     })}
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

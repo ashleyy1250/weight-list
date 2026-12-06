@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useApp, Sheet, Chip, Stepper, Field, Toggle, Icon } from '../components/ui.jsx';
 import { AREAS, EQUIPMENT } from '../data/exercises.js';
 import { DEFAULT_DAYS, EXPERIENCE, generatePlan, weekTarget } from '../lib/generator.js';
+import { isSupersetPlan, supersetGroups, supersetHeading } from '../lib/plans.js';
 import { LIMITATIONS } from '../lib/limitations.js';
 import { DAY_SHORT, WEEK_ORDER, toISODate } from '../lib/util.js';
 import { PLAN_COLORS } from '../lib/store.js';
@@ -14,6 +15,8 @@ export default function PlanBuilder() {
   const [f, setF] = useState(() => ({
     name: '',
     target: 'glutes',
+    superset: false,
+    targetB: 'core',
     days: DEFAULT_DAYS[3],
     weeks: 8,
     custom: false,
@@ -41,6 +44,7 @@ export default function PlanBuilder() {
         limitations: pr.limitations,
         excluded: state.excluded,
         favorites: state.favorites,
+        targetB: f.superset ? f.targetB : undefined,
       },
       exercises,
     );
@@ -58,7 +62,8 @@ export default function PlanBuilder() {
 
   if (result) {
     const p = result.plan;
-    const relevantRejected = result.rejected.filter((r) => r.ex.areas.includes(p.target) || p.target === 'full');
+    const areas = [p.target, p.targetB].filter(Boolean);
+    const relevantRejected = result.rejected.filter((r) => areas.some((a) => a === 'full' || r.ex.areas.includes(a)));
     return (
       <Sheet title="Your new plan" subtitle={`${p.days.length}x/week · ${p.weeks} weeks`} onClose={() => setResult(null)} accent={p.color}>
         <div className="pad">
@@ -73,17 +78,22 @@ export default function PlanBuilder() {
             <div key={s.id} className="card">
               <h4 className="card-title">{s.label} <span className="muted">— {s.focus}</span></h4>
               <ul className="ex-lines">
-                {s.items.map((it) => {
-                  const w1 = weekTarget(it, p, 1, f.unit);
-                  const wl = weekTarget(it, p, p.weeks, f.unit);
-                  return (
-                    <li key={it.id}>
-                      <b>{exMap[it.exId].name}</b>
-                      <span>Wk 1: {w1.summary}</span>
-                      <span className="up">→ Wk {p.weeks}: {wl.summary}</span>
-                    </li>
-                  );
-                })}
+                {(isSupersetPlan(p) ? supersetGroups(s.items) : [{ items: s.items }]).map((g, gi) => (
+                  <li key={g.pair ?? s.items[gi]?.id ?? gi} className={isSupersetPlan(p) ? 'ss-group' : ''}>
+                    {isSupersetPlan(p) && <span className="ss-label">{supersetHeading(g, gi)}</span>}
+                    {g.items.map((it) => {
+                      const w1 = weekTarget(it, p, 1, f.unit);
+                      const wl = weekTarget(it, p, p.weeks, f.unit);
+                      return (
+                        <div key={it.id} className={isSupersetPlan(p) ? 'ss-ex' : undefined}>
+                          <b>{exMap[it.exId].name}</b>
+                          <span>Wk 1: {w1.summary}</span>
+                          <span className="up">→ Wk {p.weeks}: {wl.summary}</span>
+                        </div>
+                      );
+                    })}
+                  </li>
+                ))}
               </ul>
             </div>
           ))}
@@ -113,11 +123,29 @@ export default function PlanBuilder() {
   return (
     <Sheet title="Build a plan" subtitle="Progressive overload, built in" onClose={pop}>
       <div className="pad builder">
-        <Field label="1. Target area">
+        <Field label="1. Target area" hint={f.superset ? 'Area A of each superset.' : undefined}>
           <div className="chips">
-            {AREAS.map((a) => <Chip key={a.id} active={f.target === a.id} onClick={() => set({ target: a.id })}>{a.label}</Chip>)}
+            {AREAS.map((a) => (
+              <Chip key={a.id} active={f.target === a.id} onClick={() => set({ target: a.id, targetB: f.targetB === a.id ? (AREAS.find((x) => x.id !== a.id)?.id || '') : f.targetB })}>{a.label}</Chip>
+            ))}
           </div>
         </Field>
+
+        <Toggle
+          checked={f.superset}
+          onChange={(v) => set({ superset: v, targetB: f.targetB && f.targetB !== f.target ? f.targetB : (AREAS.find((a) => a.id !== f.target)?.id || '') })}
+          label="Superset with a second area"
+          hint="Each round pairs one exercise from each area. Abs with upper body, for example."
+        />
+        {f.superset && (
+          <Field label="Second area" hint="Area B. One exercise from here is paired with one from the first area.">
+            <div className="chips">
+              {AREAS.filter((a) => a.id !== f.target).map((a) => (
+                <Chip key={a.id} active={f.targetB === a.id} onClick={() => set({ targetB: a.id })}>{a.label}</Chip>
+              ))}
+            </div>
+          </Field>
+        )}
 
         <Field label="2. Frequency" hint="Tap days to choose exactly when this plan runs.">
           <div className="row gap">
@@ -181,7 +209,7 @@ export default function PlanBuilder() {
           {state.excluded.length > 0 && <p className="muted">{state.excluded.length} exercise(s) on your exclude list.</p>}
         </div>
 
-        <button className="btn primary block lg" onClick={generate} disabled={!f.days.length}>Generate plan</button>
+        <button className="btn primary block lg" onClick={generate} disabled={!f.days.length || (f.superset && (!f.targetB || f.targetB === f.target))}>Generate plan</button>
       </div>
     </Sheet>
   );

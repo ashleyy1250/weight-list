@@ -302,8 +302,8 @@ function pickGluteExercise(pool, category, target, scoreOpts, used, usedAll) {
  * A missing category is filled from the nearest category, then skipped if
  * the pool has nothing left.
  */
-function fillGluteSession(pool, dayIndex, templateCount, perSession, target, scoreOpts, usedAll) {
-  const used = new Set();
+function fillGluteSession(pool, dayIndex, templateCount, perSession, target, scoreOpts, usedAll, blocked) {
+  const used = new Set(blocked || []);
   const chosen = [];
   const take = (ex) => {
     if (!ex || used.has(ex.id)) return false;
@@ -335,73 +335,129 @@ function fillGluteSession(pool, dayIndex, templateCount, perSession, target, sco
   return chosen;
 }
 
+/** True when an exercise belongs on a plan for this target area. */
+export function matchesArea(ex, area) {
+  if (!ex || !area) return false;
+  if (area === 'full') return true;
+  if (ex.areas?.includes(area)) return true;
+  const slots = SLOTS[area];
+  return !!slots?.some((patterns) => patterns.includes(ex.pattern));
+}
+
+function fillSlotSession(target, pool, dayIndex, perSession, scoreOpts, usedAll, blocked) {
+  const slots = SLOTS[target] || SLOTS.full;
+  const used = new Set(blocked || []);
+  const chosen = [];
+  // rotate the slot order slightly per template so each day has a different lead pattern
+  const order = slots.slice(0, perSession);
+  const rotated = target === 'cardio'
+    ? [[dayIndex % 2 === 0 ? 'cardio_steady' : 'cardio_interval'], ['cardio_steady', 'cardio_interval']]
+    : dayIndex === 0 ? order : [...order.slice(dayIndex % order.length), ...order.slice(0, dayIndex % order.length)];
+  for (let si = 0; si < rotated.length && chosen.length < perSession; si++) {
+    const patterns = rotated[si];
+    let cands = pool.filter((ex) => patterns.includes(ex.pattern) && !used.has(ex.id));
+    if (!cands.length && target !== 'full') cands = pool.filter((ex) => ex.areas.includes(target) && !used.has(ex.id));
+    if (!cands.length) continue;
+    cands.sort((a, b) => scoreFor(b, target, scoreOpts, si, usedAll) - scoreFor(a, target, scoreOpts, si, usedAll) || a.name.localeCompare(b.name));
+    const ex = cands[0];
+    used.add(ex.id);
+    chosen.push(ex);
+  }
+  if (target !== 'cardio') {
+    const ROLE_ORDER = { compound: 0, accessory: 1, isolation: 2 };
+    chosen.sort((a, b) => ROLE_ORDER[a.role] - ROLE_ORDER[b.role]);
+  }
+  return chosen;
+}
+
+function pickAreaExercises(target, pool, dayIndex, templateCount, scoreOpts, usedAll, blocked) {
+  const perSession = exercisesPerSession(target, scoreOpts.experience);
+  if (target === 'glutes') return fillGluteSession(pool, dayIndex, templateCount, perSession, target, scoreOpts, usedAll, blocked);
+  return fillSlotSession(target, pool, dayIndex, perSession, scoreOpts, usedAll, blocked);
+}
+
+function finishPlan({ opts, target, targetB, days, weeks, sessions, rejected, warnings, poolSize }) {
+  const title = targetB ? `${AREA_TITLE[target]} + ${AREA_TITLE[targetB]}` : AREA_TITLE[target];
+  const plan = {
+    id: uid('plan'),
+    name: opts.name?.trim() || `${title} · ${days.length}x/week`,
+    target,
+    days,
+    weeks,
+    startDate: opts.startDate,
+    equipment: opts.equipment || [],
+    experience: opts.experience || 'intermediate',
+    deload: opts.deload ?? weeks >= 6,
+    active: true,
+    color: opts.color || '#e85d75',
+    sessions,
+    createdAt: Date.now(),
+  };
+  if (targetB) plan.targetB = targetB;
+  return { plan, rejected, warnings, poolSize };
+}
+
 /**
  * Generate a plan.
- * opts: { name, target, days, weeks, equipment, experience, bodyweight, unit, deload, limitations, excluded, favorites, startDate }
+ * opts: { name, target, targetB, days, weeks, equipment, experience, bodyweight, unit, deload, limitations, excluded, favorites, startDate }
+ * targetB, when set and different from target, builds a superset plan: each round pairs one exercise from each area.
  * exercises: full library (built-in + custom)
  */
 export function generatePlan(opts, exercises) {
   const target = opts.target || 'full';
+  const targetB = opts.targetB && opts.targetB !== target ? opts.targetB : null;
   const days = [...(opts.days?.length ? opts.days : DEFAULT_DAYS[opts.frequency || 3])].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7));
   const weeks = Math.max(1, Number(opts.weeks) || 4);
   const { pool, rejected } = buildPool(exercises, opts);
   const scoreOpts = { ...opts, _avail: expandEquipment(opts.equipment) };
-  const nTemplates = target === 'cardio' ? Math.min(days.length, 2) : Math.min(days.length, 3);
-  const perSession = exercisesPerSession(target, opts.experience);
-  const slots = SLOTS[target] || SLOTS.full;
+  const bothCardio = target === 'cardio' && targetB === 'cardio';
+  const nTemplates = (targetB ? bothCardio : target === 'cardio') ? Math.min(days.length, 2) : Math.min(days.length, 3);
   const usedAll = new Set();
   const sessions = [];
   const warnings = [];
-  for (let t = 0; t < nTemplates; t++) {
-    const items = [];
-    if (target === 'glutes') {
-      for (const ex of fillGluteSession(pool, t, nTemplates, perSession, target, scoreOpts, usedAll)) {
-        items.push(prescribe(ex, { ...opts, weeks }));
+  const ctx = { ...opts, weeks };
+
+  if (targetB) {
+    const focus = `Supersets · ${AREA_TITLE[target]} + ${AREA_TITLE[targetB]}`;
+    const perA = exercisesPerSession(target, opts.experience);
+    const perB = exercisesPerSession(targetB, opts.experience);
+    // Fill glutes first so its four categories are not crowded out by the other area.
+    const pickOrder = target === 'glutes' || targetB === 'glutes' ? (target === 'glutes' ? ['A', 'B'] : ['B', 'A']) : ['A', 'B'];
+    for (let t = 0; t < nTemplates; t++) {
+      const blocked = new Set();
+      const lists = { A: [], B: [] };
+      for (const side of pickOrder) {
+        const area = side === 'A' ? target : targetB;
+        lists[side] = pickAreaExercises(area, pool, t, nTemplates, scoreOpts, usedAll, blocked);
+        for (const ex of lists[side]) blocked.add(ex.id);
       }
-    } else {
-      const used = new Set();
-      // rotate the slot order slightly per template so each day has a different lead pattern
-      const order = slots.slice(0, perSession);
-      const rotated = target === 'cardio' ? [[t % 2 === 0 ? 'cardio_steady' : 'cardio_interval'], ['cardio_steady', 'cardio_interval']] : t === 0 ? order : [...order.slice(t % order.length), ...order.slice(0, t % order.length)];
-      for (let si = 0; si < rotated.length && items.length < perSession; si++) {
-        const patterns = rotated[si];
-        let cands = pool.filter((ex) => patterns.includes(ex.pattern) && !used.has(ex.id));
-        if (!cands.length && target !== 'full') cands = pool.filter((ex) => ex.areas.includes(target) && !used.has(ex.id));
-        if (!cands.length) continue;
-        cands.sort((a, b) => scoreFor(b, target, scoreOpts, si, usedAll) - scoreFor(a, target, scoreOpts, si, usedAll) || a.name.localeCompare(b.name));
-        const ex = cands[0];
-        used.add(ex.id);
-        items.push(prescribe(ex, { ...opts, weeks }));
+      const items = [];
+      const rounds = Math.max(lists.A.length, lists.B.length);
+      for (let i = 0; i < rounds; i++) {
+        if (lists.A[i]) items.push({ ...prescribe(lists.A[i], ctx), pair: i + 1, side: 'A' });
+        if (lists.B[i]) items.push({ ...prescribe(lists.B[i], ctx), pair: i + 1, side: 'B' });
       }
-      const ROLE_ORDER = { compound: 0, accessory: 1, isolation: 2 };
-      const byId = Object.fromEntries(pool.map((e) => [e.id, e]));
-      items.sort((a, b) => ROLE_ORDER[byId[a.exId].role] - ROLE_ORDER[byId[b.exId].role]);
+      for (const it of items) usedAll.add(it.exId);
+      const day = String.fromCharCode(65 + t);
+      if (lists.A.length < perA) warnings.push(`Day ${day} ${AREA_TITLE[target]} only has ${lists.A.length} exercise(s) — add equipment or relax limitations for more options.`);
+      if (lists.B.length < perB) warnings.push(`Day ${day} ${AREA_TITLE[targetB]} only has ${lists.B.length} exercise(s) — add equipment or relax limitations for more options.`);
+      sessions.push({ id: uid('s'), label: `Day ${day}`, focus, items });
     }
+    return finishPlan({ opts, target, targetB, days, weeks, sessions, rejected, warnings, poolSize: pool.length });
+  }
+
+  const perSession = exercisesPerSession(target, opts.experience);
+  for (let t = 0; t < nTemplates; t++) {
+    const chosen = target === 'glutes'
+      ? fillGluteSession(pool, t, nTemplates, perSession, target, scoreOpts, usedAll)
+      : fillSlotSession(target, pool, t, perSession, scoreOpts, usedAll);
+    const items = chosen.map((ex) => prescribe(ex, ctx));
     for (const it of items) usedAll.add(it.exId);
     if (items.length < perSession) warnings.push(`Day ${String.fromCharCode(65 + t)} only has ${items.length} exercise(s) — add equipment or relax limitations for more options.`);
     const focus = SESSION_FOCUS[target]?.[t];
     sessions.push({ id: uid('s'), label: `Day ${String.fromCharCode(65 + t)}`, focus: focus || AREA_TITLE[target], items });
   }
-  return {
-    plan: {
-      id: uid('plan'),
-      name: opts.name?.trim() || `${AREA_TITLE[target]} · ${days.length}x/week`,
-      target,
-      days,
-      weeks,
-      startDate: opts.startDate,
-      equipment: opts.equipment || [],
-      experience: opts.experience || 'intermediate',
-      deload: opts.deload ?? weeks >= 6,
-      active: true,
-      color: opts.color || '#e85d75',
-      sessions,
-      createdAt: Date.now(),
-    },
-    rejected,
-    warnings,
-    poolSize: pool.length,
-  };
+  return finishPlan({ opts, target, days, weeks, sessions, rejected, warnings, poolSize: pool.length });
 }
 
 /** Alternatives for swapping: same pattern first, then same area; filtered like the generator. */
@@ -410,9 +466,16 @@ export function swapOptions(item, plan, exercises, opts) {
   const { pool } = buildPool(exercises, { ...opts, equipment: plan.equipment, experience: 'advanced' });
   const list = pool.filter((e) => e.id !== item.exId);
   if (!current) return list;
-  const same = list.filter((e) => e.pattern === current.pattern);
-  const area = list.filter((e) => e.pattern !== current.pattern && e.areas.some((a) => current.areas.includes(a)));
-  return [...same, ...area];
+  const order = (poolList) => {
+    const same = poolList.filter((e) => e.pattern === current.pattern);
+    const area = poolList.filter((e) => e.pattern !== current.pattern && e.areas.some((a) => current.areas.includes(a)));
+    return [...same, ...area];
+  };
+  const sideArea = item.side === 'B' ? plan?.targetB : item.side === 'A' ? plan?.target : null;
+  if (!sideArea || sideArea === 'full') return order(list);
+  const inArea = list.filter((e) => matchesArea(e, sideArea));
+  const rest = list.filter((e) => !matchesArea(e, sideArea));
+  return [...order(inArea), ...order(rest)];
 }
 
 /** Estimated 1RM (Epley). */

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { EXERCISES, makeExercise } from '../data/exercises.js';
+import { migratePlan } from './plans.js';
 import { uid } from './util.js';
 
 const KEY = 'weight-list:v1';
@@ -29,7 +30,12 @@ function load() {
     }
     if (!raw) return EMPTY_STATE;
     const s = JSON.parse(raw);
-    return { ...EMPTY_STATE, ...s, profile: { ...EMPTY_STATE.profile, ...(s.profile || {}) } };
+    return {
+      ...EMPTY_STATE,
+      ...s,
+      profile: { ...EMPTY_STATE.profile, ...(s.profile || {}) },
+      plans: Array.isArray(s.plans) ? s.plans.map(migratePlan) : [],
+    };
   } catch {
     return EMPTY_STATE;
   }

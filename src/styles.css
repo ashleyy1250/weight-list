@@ -213,6 +213,17 @@ select.full { margin-bottom: 12px; }
 .ex-lines li:last-child { border-bottom: 0; }
 .ex-lines span { color: var(--muted); font-size: 0.8rem; }
 .ex-lines .up { color: var(--good); font-weight: 600; }
+.ex-lines .ss-group { gap: 0; }
+.ss-label, .ex-lines .ss-label { display: block; font-size: 0.72rem; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; color: var(--primary); margin: 2px 0 4px; }
+.ss-ex { display: grid; gap: 2px; padding: 6px 0 6px 10px; border-left: 3px solid var(--primary); margin: 2px 0 6px; }
+.ss-head { padding-top: 8px; }
+.ss-block { list-style: none; }
+.ss-block > .edit-list { margin-bottom: 4px; }
+.num.wide { width: auto; min-width: 24px; padding: 0 5px; }
+.ss-kicker { display: inline-block; margin-right: 6px; padding: 1px 6px; border-radius: 999px; background: #efeaff; color: var(--primary); font-size: 0.72rem; font-weight: 800; vertical-align: 1px; }
+.ss-log-head { margin: 2px 0 8px; }
+.due-list li.ss-start { display: grid; grid-template-columns: 24px 1fr auto; }
+.due-list li.ss-start .ss-label { grid-column: 1 / -1; margin-bottom: 2px; }
 .reject-list { list-style: none; padding: 0; margin: 6px 0 0; display: grid; gap: 6px; }
 .reject-list li { display: grid; gap: 2px; font-size: 0.85rem; padding: 8px 10px; background: #fff; border-radius: 10px; }
 .reject-list span { color: var(--bad); font-size: 0.78rem; }

@@ -3,7 +3,7 @@ import { useApp, Empty, Icon } from '../components/ui.jsx';
 import { planWeekOn, planEndDate } from '../lib/schedule.js';
 import { DAY_SHORT, WEEK_ORDER, parseISODate } from '../lib/util.js';
 import { samplePlans } from '../lib/sample.js';
-import { AREAS } from '../data/exercises.js';
+import { planAreaLabel } from '../lib/plans.js';
 
 export default function Plans() {
   const { state, actions, push, exercises } = useApp();
@@ -29,7 +29,7 @@ export default function Plans() {
               <div className="pc-top">
                 <div>
                   <h3>{p.name}</h3>
-                  <p>{AREAS.find((a) => a.id === p.target)?.label} · {p.days.length}x/week · {p.weeks} weeks</p>
+                  <p>{planAreaLabel(p)} · {p.days.length}x/week · {p.weeks} weeks</p>
                 </div>
                 <label className="mini-toggle" onClick={(e) => e.stopPropagation()}>
                   <input type="checkbox" checked={p.active} onChange={(e) => actions.updatePlan(p.id, { active: e.target.checked })} />

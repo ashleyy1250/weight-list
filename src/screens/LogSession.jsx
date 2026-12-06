@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useApp, Sheet, Icon } from '../components/ui.jsx';
 import { weekTarget, suggestNext, fmtW } from '../lib/generator.js';
+import { isSupersetPlan, supersetGroups, supersetHeading } from '../lib/plans.js';
 import { lastLogFor } from '../lib/store.js';
 import { uid, parseISODate, fmtDuration } from '../lib/util.js';
 
@@ -66,6 +67,7 @@ export default function LogSession({ planId, sessionId, date, week }) {
   useEffect(() => { if (rest && remaining === 0) { navigator.vibrate?.(200); setRest(null); } }, [remaining, rest]);
 
   if (!plan || !session) return <Sheet title="Session not found" onClose={pop} />;
+  const groups = isSupersetPlan(plan) ? supersetGroups(session.items) : null;
 
   const upd = (iid, fn) => setDraft((d) => ({ ...d, [iid]: fn(d[iid]) }));
   const updSet = (iid, idx, patch) => upd(iid, (x) => ({ ...x, sets: x.sets.map((s, i) => (i === idx ? { ...s, ...patch } : s)) }));
@@ -116,11 +118,21 @@ export default function LogSession({ planId, sessionId, date, week }) {
           const fields = setFields(r.it.mode).filter((f) => !f.endsWith('?') || r.it.weight > 0 || r.target.weight > 0).map((f) => f.replace('?', ''));
           const ls = lastSummary(r.last, unit);
           const delta = (r.sug.weight || 0) - (r.target.weight || 0);
+          const gi = groups ? groups.findIndex((g) => g.pair === r.it.pair) : -1;
+          const group = gi >= 0 ? groups[gi] : null;
+          const showHead = group && group.items[0]?.id === r.it.id;
+          const kicker = group ? `${r.it.side || 'A'}${gi + 1}` : '';
           return (
             <article key={r.it.id} className="log-card">
+              {showHead && (
+                <div className="ss-log-head">
+                  <h2 className="ss-label">{supersetHeading(group, gi)}</h2>
+                  {group.items.length > 1 && <p className="muted small">Alternate one set of each, then rest.</p>}
+                </div>
+              )}
               <div className="lc-head">
                 <div onClick={() => push({ type: 'exercise', id: r.it.exId })}>
-                  <h3>{ex?.name}</h3>
+                  <h3>{kicker && <span className="ss-kicker">{kicker}</span>}{ex?.name}</h3>
                   <p>Target wk {week}: <b>{r.target.summary}</b>{r.it.rest ? ` · rest ${fmtDuration(r.it.rest)}` : ''}</p>
                   {ls && <p className="muted">Last time: {ls}</p>}
                 </div>

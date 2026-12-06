@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { useApp, Empty, Icon } from '../components/ui.jsx';
 import { weekSchedule } from '../lib/schedule.js';
+import { isSupersetPlan, supersetGroups, supersetHeading } from '../lib/plans.js';
 import { DAY_LETTER, toISODate, parseISODate } from '../lib/util.js';
 import { samplePlans } from '../lib/sample.js';
 
@@ -103,9 +104,15 @@ export default function Today() {
                   <ul className="due-list">
                     {x.session.items.map((it, i) => {
                       const ex = exMap[it.exId];
+                      const groups = isSupersetPlan(x.plan) ? supersetGroups(x.session.items) : null;
+                      const gi = groups ? groups.findIndex((g) => g.pair === it.pair) : -1;
+                      const group = gi >= 0 ? groups[gi] : null;
+                      const showHead = group && group.items[0]?.id === it.id;
+                      const tag = group ? `${it.side || 'A'}${gi + 1}` : String(i + 1);
                       return (
-                        <li key={it.id} className={doneItems.has(it.id) ? 'done' : ''}>
-                          <span className="tick">{doneItems.has(it.id) ? <Icon name="check" size={14} /> : i + 1}</span>
+                        <li key={it.id} className={`${doneItems.has(it.id) ? 'done' : ''}${showHead ? ' ss-start' : ''}`}>
+                          {showHead && <span className="ss-label">{supersetHeading(group, gi)}</span>}
+                          <span className="tick">{doneItems.has(it.id) ? <Icon name="check" size={14} /> : tag}</span>
                           <span className="nm">{ex?.name || 'Unknown exercise'}</span>
                           <span className="tg">{x.targets[i].summary.replace(' · deload', '')}</span>
                         </li>

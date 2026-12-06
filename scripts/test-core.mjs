@@ -1,9 +1,10 @@
 // Core logic tests: plan generation, progression math, limitation filtering, multi-plan schedule.
 import assert from 'node:assert/strict';
 import { EXERCISES, EXERCISE_MAP } from '../src/data/exercises.js';
-import { generatePlan, weekTarget, isDeloadWeek, suggestNext, buildPool, swapOptions, suggestedStartLoad, e1rm, SLOTS } from '../src/lib/generator.js';
+import { generatePlan, weekTarget, isDeloadWeek, suggestNext, buildPool, swapOptions, suggestedStartLoad, e1rm, SLOTS, matchesArea } from '../src/lib/generator.js';
 import { evaluateExercise, suggestFromText } from '../src/lib/limitations.js';
 import { dueOn, weekSchedule, planWeekOn } from '../src/lib/schedule.js';
+import { isSupersetPlan, migratePlan, supersetGroups, supersetHeading } from '../src/lib/plans.js';
 import { hasEquipment } from '../src/lib/equipment.js';
 import { analyzeFrames, angle, countReps } from '../src/lib/poseMath.js';
 
@@ -127,6 +128,94 @@ test('glute days respect bad knees and skip a category with no eligible exercise
   const patterns = new Set(lower.sessions.flatMap((s) => s.items.map((i) => EXERCISE_MAP[i.exId].pattern)));
   assert.ok(patterns.has('squat') && patterns.has('hinge') && patterns.has('leg_iso'), [...patterns].join(','));
   assert.notEqual(lower.sessions[0].focus, 'Balanced glutes');
+});
+
+test('superset plan pairs one exercise from each chosen area', () => {
+  const { plan, warnings } = generatePlan({ ...base, target: 'core', targetB: 'upper', days: [1, 3, 5], weeks: 8, equipment: ['gym'] }, EXERCISES);
+  assert.equal(warnings.length, 0, warnings.join(' | '));
+  assert.equal(plan.target, 'core');
+  assert.equal(plan.targetB, 'upper');
+  assert.match(plan.name, /Core/);
+  assert.match(plan.name, /Upper/);
+  assert.equal(plan.sessions.length, 3);
+  for (const s of plan.sessions) {
+    assert.match(s.focus, /Supersets/);
+    const groups = supersetGroups(s.items);
+    assert.ok(groups.length >= 4, `${s.label} has ${groups.length} supersets`);
+    for (const [gi, g] of groups.entries()) {
+      assert.equal(g.items.length, 2, `${s.label} ${supersetHeading(g, gi)}`);
+      assert.equal(supersetHeading(g, gi), `Superset ${gi + 1}: A${gi + 1} + B${gi + 1}`);
+      const a = g.items.find((i) => i.side === 'A');
+      const b = g.items.find((i) => i.side === 'B');
+      assert.ok(matchesArea(EXERCISE_MAP[a.exId], 'core'), a.exId);
+      assert.ok(matchesArea(EXERCISE_MAP[b.exId], 'upper'), b.exId);
+      assert.notEqual(a.exId, b.exId);
+      assert.ok(a.mode && a.sets >= 1);
+    }
+  }
+  assert.notEqual(plan.sessions[0].items.map((i) => i.exId).join(), plan.sessions[1].items.map((i) => i.exId).join());
+  const weighted = plan.sessions[0].items.find((i) => i.mode === 'double');
+  assert.ok(weighted);
+  const w1 = weekTarget(weighted, plan, 1);
+  const w3 = weekTarget(weighted, plan, 3);
+  assert.ok(w3.reps !== w1.reps || w3.weight !== w1.weight);
+});
+
+test('a short area becomes a single, and glute supersets keep the four categories', () => {
+  const { plan: mixed } = generatePlan({ ...base, target: 'cardio', targetB: 'upper', days: [1, 3, 5], weeks: 4, equipment: ['gym'] }, EXERCISES);
+  for (const s of mixed.sessions) {
+    const groups = supersetGroups(s.items);
+    const pairs = groups.filter((g) => g.items.length === 2);
+    const singles = groups.filter((g) => g.items.length === 1);
+    assert.ok(pairs.length >= 1, s.label);
+    assert.ok(singles.length >= 1, s.label);
+    for (const g of pairs) {
+      const a = g.items.find((i) => i.side === 'A');
+      const b = g.items.find((i) => i.side === 'B');
+      assert.ok(matchesArea(EXERCISE_MAP[a.exId], 'cardio'), a.exId);
+      assert.ok(matchesArea(EXERCISE_MAP[b.exId], 'upper'), b.exId);
+    }
+    for (const g of singles) {
+      assert.equal(g.items[0].side, 'B');
+      assert.ok(matchesArea(EXERCISE_MAP[g.items[0].exId], 'upper'));
+      assert.match(supersetHeading(g, groups.indexOf(g)), /^Single:/);
+    }
+  }
+  const { plan: glute } = generatePlan({ ...base, target: 'upper', targetB: 'glutes', days: [1, 3, 5], weeks: 8, equipment: ['gym'] }, EXERCISES);
+  for (const s of glute.sessions) {
+    const cats = new Set(s.items.filter((i) => i.side === 'B').map((i) => EXERCISE_MAP[i.exId].gluteCategory));
+    for (const c of GLUTE_CATS) assert.ok(cats.has(c), `${s.label} missing ${c}: ${[...cats].join(',')}`);
+    for (const g of supersetGroups(s.items)) {
+      for (const it of g.items) assert.ok(matchesArea(EXERCISE_MAP[it.exId], it.side === 'A' ? 'upper' : 'glutes'), `${it.side} ${it.exId}`);
+    }
+  }
+  const thrusts = glute.sessions.map((s) => s.items.find((i) => i.side === 'B' && EXERCISE_MAP[i.exId].gluteCategory === 'thrust').exId);
+  assert.ok(new Set(thrusts).size >= 2, thrusts.join(', '));
+});
+
+test('superset plans keep limitations, exclusions, and old saved plans', () => {
+  const { plan } = generatePlan({ ...base, target: 'core', targetB: 'lower', days: [1, 3], weeks: 4, equipment: ['gym'], limitations: ['knees'] }, EXERCISES);
+  for (const it of plan.sessions.flatMap((s) => s.items)) assert.ok(EXERCISE_MAP[it.exId].stress.knee < 2, it.exId);
+  const first = plan.sessions[0].items[0].exId;
+  const { plan: without } = generatePlan({ ...base, target: 'core', targetB: 'lower', days: [1, 3], weeks: 4, equipment: ['gym'], excluded: [first] }, EXERCISES);
+  assert.ok(!without.sessions.flatMap((s) => s.items).some((i) => i.exId === first));
+  const single = generatePlan({ ...base, target: 'glutes', days: [1, 3, 5], weeks: 4, equipment: ['gym'] }, EXERCISES).plan;
+  assert.equal(isSupersetPlan(single), false);
+  assert.equal(single.targetB, undefined);
+  assert.ok(single.sessions.every((s) => s.items.every((i) => i.pair == null && i.side == null)));
+  const legacy = {
+    id: 'old', name: 'Old glutes', target: 'glutes', active: true, days: [1], weeks: 4, startDate: '2026-11-16',
+    sessions: [{ id: 's1', label: 'Day A', focus: 'Thrust focus', items: [{ id: 'it1', exId: 'bb_hip_thrust', mode: 'double', sets: 3, repMin: 8, repMax: 12, repStep: 2, weight: 100, inc: 10, rest: 90 }] }],
+  };
+  assert.equal(migratePlan(legacy), legacy);
+  assert.equal(legacy.sessions[0].items[0].pair, undefined);
+  const repaired = migratePlan({ id: 'bad', target: 'glutes', targetB: 'glutes', sessions: [{ id: 's', focus: 'x' }] });
+  assert.equal(repaired.targetB, undefined);
+  assert.deepEqual(repaired.sessions[0].items, []);
+  const week = weekSchedule([legacy, plan], new Date(2026, 10, 16));
+  assert.equal(week[0].due.length, 2);
+  assert.ok(week[0].due.some((d) => d.plan.id === 'old' && d.targets.length === 1));
+  assert.ok(week[0].due.some((d) => d.plan.targetB === 'lower' && d.targets.length === d.session.items.length));
 });
 
 test('double progression: reps climb, then weight increases, week by week', () => {
