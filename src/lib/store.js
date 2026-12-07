@@ -8,7 +8,7 @@ const LEGACY_KEY = 'liftloop:v1';
 export const PLAN_COLORS = ['#e85d75', '#7c5cff', '#16a37f', '#f59e0b', '#0ea5e9', '#d946ef', '#64748b'];
 
 export const EMPTY_STATE = {
-  profile: { unit: 'lb', bodyweight: '', experience: 'intermediate', limitations: [], limitationNotes: '', equipment: ['bodyweight'], poseBeta: false, onboarded: false },
+  profile: { unit: 'lb', bodyweight: '', experience: 'intermediate', limitations: [], limitationNotes: '', equipment: ['bodyweight'], poseBeta: false, onboarded: false, goals: [], goalNotes: '', sessionMinutes: 45, focusAreas: [], daysPerWeek: 3 },
   plans: [],
   customExercises: [],
   favorites: [],
@@ -33,7 +33,15 @@ function load() {
     return {
       ...EMPTY_STATE,
       ...s,
-      profile: { ...EMPTY_STATE.profile, ...(s.profile || {}) },
+      profile: {
+        ...EMPTY_STATE.profile,
+        ...(s.profile || {}),
+        goals: Array.isArray(s.profile?.goals) ? s.profile.goals : [],
+        goalNotes: s.profile?.goalNotes || '',
+        sessionMinutes: s.profile?.sessionMinutes || 45,
+        focusAreas: Array.isArray(s.profile?.focusAreas) ? s.profile.focusAreas : [],
+        daysPerWeek: s.profile?.daysPerWeek || 3,
+      },
       plans: Array.isArray(s.plans) ? s.plans.map(migratePlan) : [],
     };
   } catch {

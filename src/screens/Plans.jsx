@@ -11,7 +11,7 @@ export default function Plans() {
     <div className="pad top">
       <div className="page-head">
         <h1>Plans</h1>
-        <button className="btn primary small" onClick={() => push({ type: 'builder' })}><Icon name="plus" size={16} /> New plan</button>
+        <button className="btn primary small" onClick={() => push({ type: 'guide' })}><Icon name="plus" size={16} /> New plan</button>
       </div>
       <p className="muted">Run as many plans as you like. They merge into one schedule on Today.</p>
       {!state.plans.length && (

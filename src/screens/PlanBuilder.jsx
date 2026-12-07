@@ -9,25 +9,32 @@ import { PLAN_COLORS } from '../lib/store.js';
 
 const DURATIONS = [4, 6, 8, 12];
 
-export default function PlanBuilder() {
+export default function PlanBuilder({ preset, companion }) {
   const { state, exercises, exMap, actions, pop, replaceTop } = useApp();
   const pr = state.profile;
   const [f, setF] = useState(() => ({
-    name: '',
-    target: 'glutes',
-    superset: false,
-    targetB: 'core',
-    days: DEFAULT_DAYS[3],
-    weeks: 8,
-    custom: false,
-    equipment: pr.equipment?.length ? pr.equipment : ['bodyweight'],
-    experience: pr.experience,
+    name: preset?.name || '',
+    target: preset?.target || 'glutes',
+    superset: !!(preset?.targetB && preset.targetB !== preset.target),
+    targetB: preset?.targetB || 'core',
+    days: preset?.days?.length ? preset.days : DEFAULT_DAYS[3],
+    weeks: preset?.weeks || 8,
+    custom: !!(preset?.weeks && !DURATIONS.includes(preset.weeks)),
+    equipment: preset?.equipment?.length ? preset.equipment : (pr.equipment?.length ? pr.equipment : ['bodyweight']),
+    experience: preset?.experience || pr.experience,
     bodyweight: pr.bodyweight,
     unit: pr.unit,
-    deload: true,
+    deload: (preset?.weeks || 8) >= 6,
     startDate: toISODate(new Date()),
     color: PLAN_COLORS[state.plans.length % PLAN_COLORS.length],
+    goals: preset?.goals || [],
+    goalWhy: preset?.goalWhy || [],
+    goalStyle: preset?.goalStyle || '',
+    sessionMinutes: preset?.sessionMinutes || null,
+    finisher: !!preset?.finisher,
+    limitations: preset?.limitations || pr.limitations || [],
   }));
+  const [extraOn, setExtraOn] = useState(!!companion);
   const [result, setResult] = useState(null);
   const [showRejected, setShowRejected] = useState(false);
   const set = (patch) => setF((x) => ({ ...x, ...patch }));
@@ -41,10 +48,15 @@ export default function PlanBuilder() {
       {
         ...f,
         bodyweight: Number(f.bodyweight) || undefined,
-        limitations: pr.limitations,
+        limitations: f.limitations,
         excluded: state.excluded,
         favorites: state.favorites,
         targetB: f.superset ? f.targetB : undefined,
+        goals: f.goals,
+        goalWhy: f.goalWhy,
+        goalStyle: f.goalStyle,
+        sessionMinutes: f.sessionMinutes,
+        finisher: f.finisher,
       },
       exercises,
     );
@@ -55,10 +67,29 @@ export default function PlanBuilder() {
 
   const save = () => {
     actions.addPlan(result.plan);
+    if (extraOn && companion) {
+      const extra = generatePlan({
+        ...companion,
+        weeks: f.weeks,
+        equipment: f.equipment,
+        experience: f.experience,
+        goals: f.goals,
+        goalWhy: f.goalWhy,
+        goalStyle: f.goalStyle,
+        limitations: f.limitations,
+        excluded: state.excluded,
+        favorites: state.favorites,
+        bodyweight: Number(f.bodyweight) || undefined,
+        unit: f.unit,
+        startDate: f.startDate,
+        color: PLAN_COLORS[(state.plans.length + 1) % PLAN_COLORS.length],
+      }, exercises);
+      actions.addPlan(extra.plan);
+    }
     replaceTop({ type: 'plan', id: result.plan.id, fresh: true });
   };
 
-  const limLabels = pr.limitations.map((id) => LIMITATIONS.find((l) => l.id === id)?.label).filter(Boolean);
+  const limLabels = (f.limitations || []).map((id) => LIMITATIONS.find((l) => l.id === id)?.label).filter(Boolean);
 
   if (result) {
     const p = result.plan;
@@ -71,9 +102,16 @@ export default function PlanBuilder() {
             <input value={p.name} onChange={(e) => setResult({ ...result, plan: { ...p, name: e.target.value } })} />
           </Field>
           {result.warnings.map((w) => <p key={w} className="notice warn">{w}</p>)}
+          {p.goalWhy?.length > 0 && (
+            <div className="notice">
+              <b>Why this plan</b>
+              <ul className="why-list">{p.goalWhy.map((w) => <li key={w}>{w}</li>)}</ul>
+            </div>
+          )}
           <p className="notice">
             Starting weights are <b>suggestions</b> from your experience level{f.bodyweight ? ' and bodyweight' : ''}. Pick a load that leaves 2–3 reps in reserve, then edit anything after saving.
           </p>
+          {companion && extraOn && <p className="notice">Saving also adds the extra plan ({companion.target === 'cardio' ? 'cardio' : companion.target}) on its own days.</p>}
           {p.sessions.map((s) => (
             <div key={s.id} className="card">
               <h4 className="card-title">{s.label} <span className="muted">— {s.focus}</span></h4>
@@ -89,6 +127,7 @@ export default function PlanBuilder() {
                           <b>{exMap[it.exId].name}</b>
                           <span>Wk 1: {w1.summary}</span>
                           <span className="up">→ Wk {p.weeks}: {wl.summary}</span>
+                          {it.notes && <span>{it.notes}</span>}
                         </div>
                       );
                     })}
@@ -121,8 +160,18 @@ export default function PlanBuilder() {
   }
 
   return (
-    <Sheet title="Build a plan" subtitle="Progressive overload, built in" onClose={pop}>
+    <Sheet title="Build a plan" subtitle={f.goals?.length ? 'Shaped by your goals — change anything' : 'Progressive overload, built in'} onClose={pop}>
       <div className="pad builder">
+        <button className="linkish" onClick={() => replaceTop({ type: 'guide' })}>Not sure? Help me choose</button>
+        {f.goalWhy?.length > 0 && (
+          <div className="notice">
+            <b>Why we started here</b>
+            <ul className="why-list">{f.goalWhy.map((w) => <li key={w}>{w}</li>)}</ul>
+          </div>
+        )}
+        {companion && (
+          <Toggle checked={extraOn} onChange={setExtraOn} label="Also add the second plan" hint={`${companion.target === 'cardio' ? 'Cardio' : companion.target} on ${companion.days.map((d) => DAY_SHORT[d]).join(', ')}. Turn this off to keep only the plan below.`} />
+        )}
         <Field label="1. Target area" hint={f.superset ? 'Area A of each superset.' : undefined}>
           <div className="chips">
             {AREAS.map((a) => (

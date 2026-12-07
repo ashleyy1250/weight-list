@@ -1,4 +1,5 @@
 import { GLUTE_CATEGORIES } from '../data/exercises.js';
+import { programmingProfile } from './goals.js';
 import { evaluateExercise } from './limitations.js';
 import { expandEquipment, hasEquipment } from './equipment.js';
 import { uid } from './util.js';
@@ -81,13 +82,14 @@ export function defaultIncrement(ex, unit = 'lb') {
   return kg ? 2.5 : 5;
 }
 
-/** Build the default prescription for one exercise. */
+/** Build the default prescription for one exercise. Goals, when present, reshape reps, rest, and progression. */
 export function prescribe(ex, ctx = {}) {
   const exp = ctx.experience || 'intermediate';
   const unit = ctx.unit || 'lb';
   const lvl = { beginner: 0, intermediate: 1, advanced: 2 }[exp] ?? 1;
   const longPlan = (ctx.weeks || 0) >= 8;
   const base = { id: uid('it'), exId: ex.id, rest: 60, notes: '' };
+  let item;
   if (ex.type === 'w') {
     const r = {
       compound: [[3, 8, 12], [3, 6, 10], [4, 6, 10]],
@@ -95,7 +97,7 @@ export function prescribe(ex, ctx = {}) {
       isolation: [[2, 12, 16], [3, 10, 15], [3, 10, 15]],
     }[ex.role][lvl];
     const [sets, repMin, repMax] = r;
-    return {
+    item = {
       ...base,
       mode: 'double',
       sets,
@@ -107,19 +109,100 @@ export function prescribe(ex, ctx = {}) {
       rest: ex.role === 'compound' ? (lvl === 0 ? 90 : 120) : ex.role === 'accessory' ? 75 : 60,
       addSet: longPlan && ex.role !== 'isolation',
     };
+  } else if (ex.type === 'bw') {
+    const reps = ex.role === 'compound' ? [5, 8, 12][lvl] : [10, 12, 15][lvl];
+    item = { ...base, mode: 'reps', sets: 3, repMin: reps, repStep: ex.role === 'isolation' ? 2 : 1, repCap: 20, rest: ex.role === 'compound' ? 90 : 45, weight: 0 };
+  } else if (ex.type === 't') {
+    item = { ...base, mode: 'time', sets: 3, seconds: [20, 30, 40][lvl], secStep: 5, secCap: 120, rest: 45, weight: ex.load ? suggestedStartLoad(ex, ctx) : 0 };
+  } else if (ex.type === 'c') {
+    item = { ...base, mode: 'cardio', sets: 1, minutes: [15, 20, 30][lvl], minStep: 2, minCap: 60, rest: 0, intensity: 'Conversational pace (RPE 5–6)' };
+  } else {
+    item = { ...base, mode: 'intervals', sets: 1, rounds: [6, 8, 10][lvl], roundStep: 1, roundCap: 16, workSec: [20, 30, 30][lvl], restSec: [40, 30, 30][lvl], rest: 0, intensity: 'Hard effort (RPE 8) on work bouts' };
+  }
+  return applyGoalStyle(item, ex, ctx);
+}
+
+function applyGoalStyle(item, ex, ctx) {
+  const ids = ctx.goals || [];
+  if (!ids.length) return item;
+  const { driver } = programmingProfile(ids);
+  if (driver === 'balanced' || driver === 'health') return item;
+  const next = { ...item };
+  const role = ex.role;
+  const heavy = driver === 'strength' || ((driver === 'strength-hypertrophy' || driver === 'strength-density') && role === 'compound');
+  if (ex.type === 'w' && heavy) {
+    next.mode = 'load';
+    next.repMin = role === 'compound' ? 5 : 6;
+    next.repMax = next.repMin;
+    next.sets = role === 'compound' ? (ctx.experience === 'beginner' ? 3 : 4) : 3;
+    next.rest = role === 'compound' ? 180 : 90;
+    next.addSet = false;
+    next.notes = 'Lower under control, then drive up.';
+  } else if (ex.type === 'w' && (driver === 'strength-hypertrophy' || driver === 'hypertrophy' || driver === 'hypertrophy-density')) {
+    const dense = driver !== 'hypertrophy';
+    if (role === 'compound') { next.repMin = 8; next.repMax = 12; next.rest = dense ? 60 : 90; }
+    else if (role === 'accessory') { next.repMin = driver === 'strength-hypertrophy' ? 8 : 10; next.repMax = driver === 'strength-hypertrophy' ? 12 : 15; next.rest = dense ? 45 : 60; }
+    else { next.repMin = 12; next.repMax = 15; next.rest = 45; }
+    next.mode = 'double';
+    next.repStep = 2;
+    if (dense) next.addSet = false;
+    if (dense) next.notes = 'Keep the rest clock tight.';
+  } else if (ex.type === 'w' && driver === 'tone') {
+    next.mode = 'double';
+    next.repMin = role === 'compound' ? 10 : 12;
+    next.repMax = 15;
+    next.rest = 60;
+    next.addSet = false;
+  } else if (ex.type === 'w' && (driver === 'density' || (driver === 'strength-density' && role !== 'compound'))) {
+    next.mode = 'double';
+    next.repMin = 12;
+    next.repMax = role === 'compound' ? 15 : 20;
+    next.rest = 45;
+    next.repStep = 2;
+    next.addSet = false;
+    next.notes = 'Keep the rest clock tight.';
+  } else if (ex.type === 'w' && driver === 'endurance') {
+    next.mode = 'reps';
+    next.sets = 3;
+    next.repMin = 15;
+    next.repStep = 1;
+    next.repCap = 25;
+    next.rest = 30;
+    next.addSet = false;
+    if (next.weight) next.weight = roundLoad(next.weight * 0.6, ctx.unit || 'lb');
+    next.notes = 'Stop a couple of reps before failure. Add reps, not load.';
+  } else if (ex.type === 'w' && driver === 'mobility') {
+    next.sets = Math.max(2, (next.sets || 3) - 1);
+    next.rest = 60;
+    next.addSet = false;
+    next.notes = 'Lower for about 3 seconds. Stay in a comfortable range.';
+  } else if (ex.type === 'w' && driver === 'event') {
+    next.mode = 'double';
+    if (role === 'compound') { next.repMin = 6; next.repMax = 10; next.rest = 90; }
+    else { next.repMin = 10; next.repMax = 15; next.rest = 60; }
   }
   if (ex.type === 'bw') {
-    const reps = ex.role === 'compound' ? [5, 8, 12][lvl] : [10, 12, 15][lvl];
-    return { ...base, mode: 'reps', sets: 3, repMin: reps, repStep: ex.role === 'isolation' ? 2 : 1, repCap: 20, rest: ex.role === 'compound' ? 90 : 45, weight: 0 };
+    if (driver === 'endurance' || driver === 'density' || driver === 'hypertrophy-density') {
+      next.rest = driver === 'endurance' ? 30 : 40;
+      next.repMin = Math.max(next.repMin || 10, 12);
+    } else if (driver === 'mobility') {
+      next.sets = 2;
+      next.rest = 45;
+      next.notes = 'Slow and controlled. Stop short of pain.';
+    } else if (driver === 'strength' && role === 'compound') next.rest = 120;
   }
-  if (ex.type === 't') {
-    return { ...base, mode: 'time', sets: 3, seconds: [20, 30, 40][lvl], secStep: 5, secCap: 120, rest: 45, weight: ex.load ? suggestedStartLoad(ex, ctx) : 0 };
+  if (ex.type === 'c' && (driver === 'endurance' || driver === 'density' || driver === 'hypertrophy-density' || driver === 'event')) {
+    next.minStep = Math.max(next.minStep || 2, 3);
+    next.intensity = driver === 'endurance' ? 'Steady, conversational to moderate (RPE 5–7)' : 'Brisk, short phrases only (RPE 6–7)';
   }
-  if (ex.type === 'c') {
-    return { ...base, mode: 'cardio', sets: 1, minutes: [15, 20, 30][lvl], minStep: 2, minCap: 60, rest: 0, intensity: 'Conversational pace (RPE 5–6)' };
+  if (ex.type === 'ci' && (driver === 'endurance' || driver === 'density' || driver === 'event')) {
+    next.restSec = Math.max(15, (next.restSec || 30) - 10);
   }
-  // ci — intervals
-  return { ...base, mode: 'intervals', sets: 1, rounds: [6, 8, 10][lvl], roundStep: 1, roundCap: 16, workSec: [20, 30, 30][lvl], restSec: [40, 30, 30][lvl], rest: 0, intensity: 'Hard effort (RPE 8) on work bouts' };
+  if (ex.type === 't' && driver === 'mobility') {
+    next.notes = 'Breathe. Ease off if a joint complains.';
+    next.addSet = false;
+  }
+  return next;
 }
 
 /** Deload weeks: every 4th week (not the final week) on plans of 6+ weeks when enabled. */
@@ -370,10 +453,42 @@ function fillSlotSession(target, pool, dayIndex, perSession, scoreOpts, usedAll,
   return chosen;
 }
 
-function pickAreaExercises(target, pool, dayIndex, templateCount, scoreOpts, usedAll, blocked) {
-  const perSession = exercisesPerSession(target, scoreOpts.experience);
-  if (target === 'glutes') return fillGluteSession(pool, dayIndex, templateCount, perSession, target, scoreOpts, usedAll, blocked);
-  return fillSlotSession(target, pool, dayIndex, perSession, scoreOpts, usedAll, blocked);
+function sessionSize(target, experience, minutes) {
+  const base = exercisesPerSession(target, experience);
+  const slots = (SLOTS[target] || SLOTS.full).length;
+  if (minutes == null || minutes === '' || target === 'cardio') return base;
+  const m = Number(minutes);
+  if (!m) return base;
+  // Glute days keep at least the four categories. Other areas can drop one exercise.
+  if (m <= 30) return Math.max(target === 'glutes' ? 4 : 3, base - 1);
+  if (m >= 60) return Math.min(slots, base + 1);
+  return base;
+}
+
+function pickAreaExercises(target, pool, dayIndex, templateCount, scoreOpts, usedAll, blocked, perSession) {
+  const n = perSession ?? exercisesPerSession(target, scoreOpts.experience);
+  if (target === 'glutes') return fillGluteSession(pool, dayIndex, templateCount, n, target, scoreOpts, usedAll, blocked);
+  return fillSlotSession(target, pool, dayIndex, n, scoreOpts, usedAll, blocked);
+}
+
+function appendFinisher(items, pool, ctx) {
+  if (!ctx.finisher) return items;
+  const used = new Set(items.map((it) => it.exId));
+  if (items.some((it) => {
+    const ex = pool.find((e) => e.id === it.exId);
+    return ex && (ex.type === 'c' || ex.type === 'ci');
+  })) return items;
+  const cands = pool.filter((ex) => (ex.type === 'c' || ex.type === 'ci') && !used.has(ex.id) && (ex.stress?.impact || 0) < 2);
+  cands.sort((a, b) => (a.type === 'c' ? -1 : 1) - (b.type === 'c' ? -1 : 1) || a.difficulty - b.difficulty || a.name.localeCompare(b.name));
+  const ex = cands[0];
+  if (!ex) return items;
+  const item = prescribe(ex, { ...ctx, goals: ctx.goals });
+  item.notes = 'Conditioning finisher';
+  if (ex.type === 'c') {
+    item.minutes = Math.min(item.minutes || 12, 12);
+    item.intensity = 'Brisk finisher (RPE 6–7)';
+  }
+  return [...items, item];
 }
 
 function finishPlan({ opts, target, targetB, days, weeks, sessions, rejected, warnings, poolSize }) {
@@ -394,6 +509,9 @@ function finishPlan({ opts, target, targetB, days, weeks, sessions, rejected, wa
     createdAt: Date.now(),
   };
   if (targetB) plan.targetB = targetB;
+  if (opts.goals?.length) plan.goals = opts.goals;
+  if (opts.goalWhy?.length) plan.goalWhy = opts.goalWhy;
+  if (opts.goalStyle) plan.goalStyle = opts.goalStyle;
   return { plan, rejected, warnings, poolSize };
 }
 
@@ -416,11 +534,12 @@ export function generatePlan(opts, exercises) {
   const sessions = [];
   const warnings = [];
   const ctx = { ...opts, weeks };
+  const sizeFor = (area) => sessionSize(area, opts.experience, opts.sessionMinutes);
 
   if (targetB) {
     const focus = `Supersets · ${AREA_TITLE[target]} + ${AREA_TITLE[targetB]}`;
-    const perA = exercisesPerSession(target, opts.experience);
-    const perB = exercisesPerSession(targetB, opts.experience);
+    const perA = sizeFor(target);
+    const perB = sizeFor(targetB);
     // Fill glutes first so its four categories are not crowded out by the other area.
     const pickOrder = target === 'glutes' || targetB === 'glutes' ? (target === 'glutes' ? ['A', 'B'] : ['B', 'A']) : ['A', 'B'];
     for (let t = 0; t < nTemplates; t++) {
@@ -428,7 +547,7 @@ export function generatePlan(opts, exercises) {
       const lists = { A: [], B: [] };
       for (const side of pickOrder) {
         const area = side === 'A' ? target : targetB;
-        lists[side] = pickAreaExercises(area, pool, t, nTemplates, scoreOpts, usedAll, blocked);
+        lists[side] = pickAreaExercises(area, pool, t, nTemplates, scoreOpts, usedAll, blocked, sizeFor(area));
         for (const ex of lists[side]) blocked.add(ex.id);
       }
       const items = [];
@@ -437,6 +556,8 @@ export function generatePlan(opts, exercises) {
         if (lists.A[i]) items.push({ ...prescribe(lists.A[i], ctx), pair: i + 1, side: 'A' });
         if (lists.B[i]) items.push({ ...prescribe(lists.B[i], ctx), pair: i + 1, side: 'B' });
       }
+      const withFinisher = appendFinisher(items, pool, ctx);
+      items.splice(0, items.length, ...withFinisher);
       for (const it of items) usedAll.add(it.exId);
       const day = String.fromCharCode(65 + t);
       if (lists.A.length < perA) warnings.push(`Day ${day} ${AREA_TITLE[target]} only has ${lists.A.length} exercise(s) — add equipment or relax limitations for more options.`);
@@ -446,12 +567,13 @@ export function generatePlan(opts, exercises) {
     return finishPlan({ opts, target, targetB, days, weeks, sessions, rejected, warnings, poolSize: pool.length });
   }
 
-  const perSession = exercisesPerSession(target, opts.experience);
+  const perSession = sizeFor(target);
   for (let t = 0; t < nTemplates; t++) {
     const chosen = target === 'glutes'
       ? fillGluteSession(pool, t, nTemplates, perSession, target, scoreOpts, usedAll)
       : fillSlotSession(target, pool, t, perSession, scoreOpts, usedAll);
-    const items = chosen.map((ex) => prescribe(ex, ctx));
+    let items = chosen.map((ex) => prescribe(ex, ctx));
+    items = appendFinisher(items, pool, ctx);
     for (const it of items) usedAll.add(it.exId);
     if (items.length < perSession) warnings.push(`Day ${String.fromCharCode(65 + t)} only has ${items.length} exercise(s) — add equipment or relax limitations for more options.`);
     const focus = SESSION_FOCUS[target]?.[t];

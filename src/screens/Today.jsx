@@ -32,7 +32,7 @@ export default function Today() {
           <p className="eyebrow">{new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}</p>
           <h1 className="brand"><span className="logo" aria-hidden>↻</span>Weight List</h1>
         </div>
-        <button className="btn small ghost-light" onClick={() => push({ type: 'builder' })}><Icon name="plus" size={16} /> Plan</button>
+        <button className="btn small ghost-light" onClick={() => push({ type: 'guide' })}><Icon name="plus" size={16} /> Plan</button>
       </header>
 
       <div className="weekstrip-wrap">
@@ -66,7 +66,8 @@ export default function Today() {
             title="No plans yet"
             action={
               <div className="stack">
-                <button className="btn primary" onClick={() => push({ type: 'builder' })}>Build your first plan</button>
+                <button className="btn primary" onClick={() => push({ type: 'guide' })}>Help me choose a plan</button>
+                <button className="btn ghost" onClick={() => push({ type: 'builder' })}>Build it myself</button>
                 <button className="btn ghost" onClick={() => samplePlans(state.profile, exercises).forEach(actions.addPlan)}>Load sample plans (demo)</button>
               </div>
             }

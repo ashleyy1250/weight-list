@@ -77,6 +77,12 @@ export default function PlanDetail({ id, fresh }) {
     >
       <div className="plan-hero" style={{ '--c': plan.color }}>
         {fresh && <p className="notice good">Plan saved. It now shows on Today on its scheduled days. Tap any exercise to change it.</p>}
+        {plan.goalWhy?.length > 0 && (
+          <div className="notice">
+            <b>Why this plan</b>
+            <ul className="why-list">{plan.goalWhy.map((w) => <li key={w}>{w}</li>)}</ul>
+          </div>
+        )}
         <div className="seg light">
           <button className={view === 'sessions' ? 'on' : ''} onClick={() => setView('sessions')}>Sessions</button>
           <button className={view === 'weeks' ? 'on' : ''} onClick={() => setView('weeks')}>Week by week</button>
@@ -117,7 +123,7 @@ export default function PlanDetail({ id, fresh }) {
                               <span className={`num${tag.length > 2 ? ' wide' : ''}`}>{tag}</span>
                               <div className="el-main">
                                 <b>{ex?.name || it.exId}</b>
-                                <small>Wk 1: {t1.summary}{it.rest ? ` · rest ${fmtDuration(it.rest)}` : ''}</small>
+                                <small>Wk 1: {t1.summary}{it.rest ? ` · rest ${fmtDuration(it.rest)}` : ''}{it.notes ? ` · ${it.notes}` : ''}</small>
                               </div>
                               <Icon name={isOpen ? 'up' : 'edit'} size={18} />
                             </div>

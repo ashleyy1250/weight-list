@@ -1,10 +1,11 @@
 // Core logic tests: plan generation, progression math, limitation filtering, multi-plan schedule.
 import assert from 'node:assert/strict';
 import { EXERCISES, EXERCISE_MAP } from '../src/data/exercises.js';
-import { generatePlan, weekTarget, isDeloadWeek, suggestNext, buildPool, swapOptions, suggestedStartLoad, e1rm, SLOTS, matchesArea } from '../src/lib/generator.js';
+import { generatePlan, weekTarget, isDeloadWeek, suggestNext, buildPool, swapOptions, suggestedStartLoad, e1rm, SLOTS, matchesArea, prescribe } from '../src/lib/generator.js';
 import { evaluateExercise, suggestFromText } from '../src/lib/limitations.js';
 import { dueOn, weekSchedule, planWeekOn } from '../src/lib/schedule.js';
 import { isSupersetPlan, migratePlan, supersetGroups, supersetHeading } from '../src/lib/plans.js';
+import { parseGoalText, previewFromNote, programmingProfile, recommendProgram } from '../src/lib/goals.js';
 import { hasEquipment } from '../src/lib/equipment.js';
 import { analyzeFrames, angle, countReps } from '../src/lib/poseMath.js';
 
@@ -391,6 +392,103 @@ test('pose heuristics: squat depth, reps and lean from synthetic keypoints', () 
   assert.ok(shallow.feedback.some((f) => /forward lean/.test(f.text)));
   const none = analyzeFrames('squat', []);
   assert.ok(none.feedback[0].text.includes('Couldn’t see'));
+});
+
+function withoutId(item) {
+  const { id, ...rest } = item;
+  return rest;
+}
+
+test('free-text goal notes pre-fill visible choices and do not invent hidden ones', () => {
+  const note = 'bad knees, dumbbells at home, glutes 3x a week, 45 min, wedding in 8 weeks';
+  const parsed = parseGoalText(note);
+  assert.ok(parsed.limitations.includes('knees'));
+  assert.ok(parsed.equipment.includes('dumbbell') && parsed.equipment.includes('bodyweight'));
+  assert.equal(parsed.equipment.includes('gym'), false);
+  assert.deepEqual(parsed.areas, ['glutes']);
+  assert.equal(parsed.daysPerWeek, 3);
+  assert.equal(parsed.sessionMinutes, 45);
+  assert.equal(parsed.weeks, 8);
+  assert.equal(parsed.event, true);
+  assert.ok(parsed.goals.includes('event'));
+  const pain = parseGoalText('shoulder pain when I press');
+  assert.ok(pain.limitations.includes('shoulder'));
+  assert.equal(pain.areas.includes('shoulders'), false);
+  const delts = parseGoalText('I want to build shoulders');
+  assert.equal(delts.limitations.includes('shoulder'), false);
+  assert.ok(delts.areas.includes('shoulders'));
+  const filled = previewFromNote({ goals: [], limitations: [], equipment: ['gym'], focusAreas: [], daysPerWeek: 3, sessionMinutes: 45, weeks: 8 }, parsed);
+  assert.equal(filled.equipment.includes('gym'), false);
+  assert.ok(filled.focusAreas.includes('glutes'));
+  assert.ok(filled.limitations.includes('knees'));
+});
+
+test('goals change reps, rest, and progression, and combine when several are selected', () => {
+  const hip = EXERCISE_MAP.bb_hip_thrust;
+  const curl = EXERCISE_MAP.db_curl;
+  const plain = withoutId(prescribe(hip, { experience: 'intermediate', bodyweight: 150, unit: 'lb' }));
+  const health = withoutId(prescribe(hip, { experience: 'intermediate', bodyweight: 150, unit: 'lb', goals: ['health'] }));
+  assert.deepEqual(health, plain);
+  const strength = prescribe(hip, { experience: 'intermediate', bodyweight: 150, goals: ['strength'] });
+  assert.equal(strength.mode, 'load');
+  assert.equal(strength.repMin, 5);
+  assert.ok(strength.rest >= 150);
+  const muscle = prescribe(hip, { experience: 'intermediate', bodyweight: 150, goals: ['muscle'] });
+  assert.equal(muscle.mode, 'double');
+  assert.equal(muscle.repMin, 8);
+  assert.equal(muscle.repMax, 12);
+  const loss = prescribe(hip, { experience: 'intermediate', bodyweight: 150, goals: ['fatLoss'] });
+  assert.ok(loss.rest <= 45);
+  assert.ok(loss.repMin >= 12);
+  assert.equal(programmingProfile(['fatLoss']).finisher, true);
+  const both = prescribe(hip, { experience: 'intermediate', goals: ['strength', 'muscle'] });
+  const acc = prescribe(curl, { experience: 'intermediate', goals: ['strength', 'muscle'] });
+  assert.equal(both.mode, 'load');
+  assert.equal(both.repMin, 5);
+  assert.equal(acc.mode, 'double');
+  assert.ok(acc.repMin >= 8);
+  const plan = { weeks: 8, deload: false };
+  const w1 = weekTarget(strength, plan, 1);
+  const w2 = weekTarget(strength, plan, 2);
+  assert.ok(w2.weight > w1.weight);
+});
+
+test('recommendations pick target, frequency, supersets, or two plans the user can still edit', () => {
+  const glutes = recommendProgram({ goals: ['muscle'], daysPerWeek: 3, focusAreas: ['glutes'], equipment: ['gym'], weeks: 8 });
+  assert.equal(glutes.specs.length, 1);
+  assert.equal(glutes.specs[0].target, 'glutes');
+  assert.equal(glutes.specs[0].targetB, undefined);
+  assert.equal(glutes.specs[0].days.length, 3);
+  assert.ok(glutes.why.length >= 1);
+  const ss = recommendProgram({ goals: ['muscle'], daysPerWeek: 3, focusAreas: ['core', 'upper'], equipment: ['gym'], weeks: 8 });
+  assert.equal(ss.specs.length, 1);
+  assert.equal(ss.specs[0].target, 'core');
+  assert.equal(ss.specs[0].targetB, 'upper');
+  const split = recommendProgram({ goals: ['strength'], daysPerWeek: 4, focusAreas: ['upper', 'lower'], equipment: ['gym'], weeks: 12 });
+  assert.equal(split.specs.length, 2);
+  assert.equal(split.specs[0].target, 'upper');
+  assert.equal(split.specs[1].target, 'lower');
+  const used = new Set([...split.specs[0].days, ...split.specs[1].days]);
+  assert.equal(used.size, split.specs[0].days.length + split.specs[1].days.length);
+  const loss = recommendProgram({ goals: ['fatLoss'], daysPerWeek: 4, focusAreas: [], equipment: ['gym'], weeks: 8 });
+  assert.ok(loss.specs.some((s) => s.target === 'cardio'));
+  assert.ok(loss.specs.some((s) => s.target === 'full'));
+  const built = generatePlan({
+    ...base,
+    target: 'glutes',
+    days: glutes.specs[0].days,
+    weeks: 8,
+    equipment: ['gym'],
+    goals: ['muscle', 'fatLoss'],
+    finisher: true,
+    sessionMinutes: 45,
+  }, EXERCISES);
+  for (const s of built.plan.sessions) {
+    const cats = new Set(s.items.map((i) => EXERCISE_MAP[i.exId].gluteCategory).filter(Boolean));
+    for (const c of ['thrust', 'squat_lunge', 'hinge', 'abduction']) assert.ok(cats.has(c), s.label);
+    assert.ok(s.items.some((i) => i.notes === 'Conditioning finisher'));
+  }
+  assert.equal(built.plan.goals.includes('muscle'), true);
 });
 
 console.log(`\n${passed}/${results.length} tests passed`);

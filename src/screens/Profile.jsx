@@ -2,12 +2,13 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useApp, Field, Toggle, Section, Chip } from '../components/ui.jsx';
 import { LIMITATIONS, suggestFromText, LIMITATION_MAP } from '../lib/limitations.js';
 import { EXPERIENCE } from '../lib/generator.js';
+import { GOALS } from '../lib/goals.js';
 import { EQUIPMENT } from '../data/exercises.js';
 import { estimateStorage } from '../lib/media.js';
 import { samplePlans } from '../lib/sample.js';
 
 export default function Profile() {
-  const { state, actions, exercises } = useApp();
+  const { state, actions, exercises, push } = useApp();
   const pr = state.profile;
   const [storage, setStorage] = useState(null);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -50,6 +51,17 @@ export default function Profile() {
         <Field label="Default equipment" hint="Pre-selected in the plan builder.">
           <div className="chips">{EQUIPMENT.map((e) => <Chip small key={e.id} active={e.always || pr.equipment.includes(e.id)} onClick={() => !e.always && toggleEq(e.id)}>{e.label}</Chip>)}</div>
         </Field>
+      </Section>
+
+      <Section title="Goals">
+        <p className="muted small">These shape new plans: rep ranges, rests, and whether a day gets a conditioning finisher. Saved plans stay as they were.</p>
+        <div className="chips">
+          {(pr.goals || []).length
+            ? pr.goals.map((id) => <span key={id} className="chip small active">{GOALS.find((g) => g.id === id)?.label || id}</span>)
+            : <span className="muted">No goals yet.</span>}
+        </div>
+        {pr.goalNotes && <p className="muted">{pr.goalNotes}</p>}
+        <button className="btn small ghost" onClick={() => push({ type: 'guide' })}>Edit goals / help me choose</button>
       </Section>
 
       <Section title="Limitations">

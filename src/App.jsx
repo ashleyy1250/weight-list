@@ -11,6 +11,7 @@ import LogSession from './screens/LogSession.jsx';
 import Progress from './screens/Progress.jsx';
 import FormStudio from './screens/FormStudio.jsx';
 import Profile from './screens/Profile.jsx';
+import GoalGuide from './screens/GoalGuide.jsx';
 
 const TABS = [
   { id: 'today', label: 'Today', icon: 'today' },
@@ -20,7 +21,7 @@ const TABS = [
   { id: 'me', label: 'Me', icon: 'me' },
 ];
 
-const OVERLAYS = { builder: PlanBuilder, plan: PlanDetail, exercise: ExerciseDetail, log: LogSession, form: FormStudio };
+const OVERLAYS = { guide: GoalGuide, builder: PlanBuilder, plan: PlanDetail, exercise: ExerciseDetail, log: LogSession, form: FormStudio };
 
 export default function App() {
   const store = useStore();
