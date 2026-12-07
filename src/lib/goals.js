@@ -74,11 +74,35 @@ function withoutLimitPhrases(text) {
     .replace(/hip (pain|injury)|bad hip|sore hip/gi, ' ');
 }
 
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/** Weeks from today until that month. The 1st of the next time that month occurs, or the end of the month if it is already underway. */
+export function weeksUntilMonth(monthIndex, now = new Date()) {
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  let target = new Date(today.getFullYear(), monthIndex, 1);
+  if (target < today) {
+    if (today.getMonth() === monthIndex) target = new Date(today.getFullYear(), monthIndex + 1, 0);
+    else target = new Date(today.getFullYear() + 1, monthIndex, 1);
+  }
+  const days = Math.round((target.getTime() - today.getTime()) / 86400000);
+  return clamp(Math.max(1, Math.round(days / 7)), 1, 52);
+}
+
+function matchMonth(raw) {
+  const m = raw.match(/\b(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\b/i);
+  if (!m) return null;
+  const word = m[1].toLowerCase();
+  const index = MONTH_NAMES.findIndex((name) => name.toLowerCase() === word || name.toLowerCase().startsWith(word));
+  if (index < 0) return null;
+  return { index, name: MONTH_NAMES[index] };
+}
+
 /**
  * Read goals, limitations, equipment, focus, schedule, and deadlines out of free text.
  * Callers show these as pre-filled choices. Nothing is stored until the user confirms.
+ * `weeks` is set only when the note itself gives a number of weeks. A month name is separate.
  */
-export function parseGoalText(text = '') {
+export function parseGoalText(text = '', now = new Date()) {
   const raw = String(text || '');
   const limitations = [];
   const addL = (id) => { if (!limitations.includes(id)) limitations.push(id); };
@@ -129,6 +153,9 @@ export function parseGoalText(text = '') {
   const wk = raw.match(/(\d{1,2})\s*(?:-?\s*)?(?:weeks|week|wks|wk)\b/i);
   if (wk) weeks = clamp(Number(wk[1]), 1, 52);
 
+  const month = matchMonth(raw);
+  const weeksFromMonth = month && weeks == null ? weeksUntilMonth(month.index, now) : null;
+
   const event = /wedding|race|marathon|competition|tournament|game day|vacation|holiday|\bevent\b/i.test(raw);
 
   return {
@@ -139,6 +166,8 @@ export function parseGoalText(text = '') {
     daysPerWeek,
     sessionMinutes,
     weeks,
+    weeksFromMonth,
+    eventMonthName: month?.name || null,
     event,
     home: home && !equipment.includes('gym'),
   };
@@ -206,7 +235,7 @@ export function recommendProgram(input = {}) {
       const [liftDays, cardioDays] = splitDays(daysN, [daysN - 1, 1]);
       pushMain({ target: 'full', days: liftDays, finisher: false }, 'Lifting stays full body so every session covers you.');
       specs.push({ ...base, target: 'cardio', days: cardioDays, finisher: false });
-      why.push('One day is just conditioning, so fat loss and endurance are not only shorter rests.');
+      why.push(conditioningWhy(goals));
     } else {
       pushMain({
         target: 'full',
@@ -256,9 +285,28 @@ export function recommendProgram(input = {}) {
 
   if (input.sessionMinutes && Number(input.sessionMinutes) <= 30) why.push('Sessions around 30 minutes use fewer exercises so you can finish.');
   if (input.sessionMinutes && Number(input.sessionMinutes) >= 60) why.push('Longer sessions add one extra exercise when there is room.');
-  if ((input.event || goals.includes('event')) && input.weeks) why.push(`The block is ${weeks} weeks, from the timing in your note.`);
+  const duration = weeksWhy(weeks, input.weeksSource, input.eventMonthName, input.event || goals.includes('event'));
+  if (duration) why.push(duration);
 
   return { style, specs, why, weeks, daysPerWeek: daysN };
+}
+
+function conditioningWhy(goals) {
+  const named = [];
+  if (goals.includes('fatLoss')) named.push('fat loss');
+  if (goals.includes('endurance')) named.push('endurance');
+  if (!named.length) return 'One day is just conditioning, separate from the lifting.';
+  const subject = named.join(' and ');
+  return `One day is just conditioning, so ${subject} ${named.length > 1 ? 'are' : 'is'} not only shorter rests.`;
+}
+
+/** Say where the block length came from. Never credit the note for a default. */
+function weeksWhy(weeks, source, eventMonthName, event) {
+  if (source === 'note') return `The block is ${weeks} weeks, from the number of weeks in your note.`;
+  if (source === 'month' && eventMonthName) return `The block is ${weeks} weeks, counted from today until ${eventMonthName}.`;
+  if (source === 'chosen') return null;
+  if (event) return `The block is ${weeks} weeks, the usual length when a note doesn't name a date or a number of weeks.`;
+  return null;
 }
 
 function labelOf(id) {
@@ -278,7 +326,9 @@ export function previewFromNote(seed, parsed) {
     focusAreas: parsed.areas.length ? parsed.areas : (seed.focusAreas || []),
     daysPerWeek: parsed.daysPerWeek || seed.daysPerWeek || 3,
     sessionMinutes: parsed.sessionMinutes || seed.sessionMinutes || 45,
-    weeks: parsed.weeks || seed.weeks || (parsed.event ? 8 : 8),
+    weeks: parsed.weeks || parsed.weeksFromMonth || seed.weeks || 8,
+    weeksSource: parsed.weeks ? 'note' : parsed.weeksFromMonth ? 'month' : 'default',
+    eventMonthName: parsed.eventMonthName || null,
     event: parsed.event,
   };
 }

@@ -473,6 +473,10 @@ test('recommendations pick target, frequency, supersets, or two plans the user c
   const loss = recommendProgram({ goals: ['fatLoss'], daysPerWeek: 4, focusAreas: [], equipment: ['gym'], weeks: 8 });
   assert.ok(loss.specs.some((s) => s.target === 'cardio'));
   assert.ok(loss.specs.some((s) => s.target === 'full'));
+  const lossWhy = loss.why.join(' ');
+  assert.match(lossWhy, /fat loss/);
+  assert.doesNotMatch(lossWhy, /endurance/);
+  assert.doesNotMatch(lossWhy, /your note/);
   const built = generatePlan({
     ...base,
     target: 'glutes',
@@ -489,6 +493,47 @@ test('recommendations pick target, frequency, supersets, or two plans the user c
     assert.ok(s.items.some((i) => i.notes === 'Conditioning finisher'));
   }
   assert.equal(built.plan.goals.includes('muscle'), true);
+});
+
+test('block length is credited to the note only when the note states it', () => {
+  const now = new Date(2026, 11, 7);
+  const note = 'bad knees, dumbbells at home, want to focus on glutes, 3 days a week, wedding in May';
+  const parsed = parseGoalText(note, now);
+  assert.equal(parsed.weeks, null);
+  assert.equal(parsed.eventMonthName, 'May');
+  assert.equal(parsed.event, true);
+  assert.ok(parsed.weeksFromMonth >= 16 && parsed.weeksFromMonth <= 26, String(parsed.weeksFromMonth));
+  const seed = { goals: ['muscle', 'fatLoss'], limitations: [], equipment: ['bodyweight'], focusAreas: [], daysPerWeek: 3, sessionMinutes: 45, weeks: 8 };
+  const filled = previewFromNote(seed, parsed);
+  assert.equal(filled.weeksSource, 'month');
+  assert.equal(filled.weeks, parsed.weeksFromMonth);
+  const rec = recommendProgram({
+    goals: filled.goals,
+    daysPerWeek: filled.daysPerWeek,
+    sessionMinutes: filled.sessionMinutes,
+    equipment: filled.equipment,
+    focusAreas: filled.focusAreas,
+    weeks: filled.weeks,
+    weeksSource: filled.weeksSource,
+    eventMonthName: filled.eventMonthName,
+    event: parsed.event,
+  });
+  const why = rec.why.join(' ');
+  assert.match(why, new RegExp(`The block is ${parsed.weeksFromMonth} weeks, counted from today until May`));
+  assert.doesNotMatch(why, /your note/);
+  assert.equal(rec.specs[0].target, 'glutes');
+  assert.equal(rec.specs[0].weeks, parsed.weeksFromMonth);
+
+  const explicit = parseGoalText('wedding in 8 weeks', now);
+  assert.equal(explicit.weeks, 8);
+  assert.equal(explicit.weeksFromMonth, null);
+  const fromNote = recommendProgram({ goals: ['event'], daysPerWeek: 3, focusAreas: [], weeks: 8, weeksSource: 'note', event: true });
+  assert.match(fromNote.why.join(' '), /8 weeks, from the number of weeks in your note/);
+
+  const fallback = recommendProgram({ goals: ['muscle', 'fatLoss', 'event'], daysPerWeek: 3, focusAreas: ['glutes'], weeks: 8, weeksSource: 'default', event: true });
+  const fallbackWhy = fallback.why.join(' ');
+  assert.match(fallbackWhy, /8 weeks, the usual length/);
+  assert.doesNotMatch(fallbackWhy, /from the (timing|number of weeks) in your note/);
 });
 
 console.log(`\n${passed}/${results.length} tests passed`);

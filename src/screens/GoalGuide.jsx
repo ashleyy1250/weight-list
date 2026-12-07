@@ -62,8 +62,10 @@ export default function GoalGuide() {
     equipment: form.equipment,
     focusAreas: form.focusAreas,
     weeks: form.weeks,
+    weeksSource: locks.weeks ? 'chosen' : (parsed.weeks ? 'note' : parsed.weeksFromMonth ? 'month' : 'default'),
+    eventMonthName: parsed.eventMonthName,
     event: parsed.event || form.goals.includes('event'),
-  }), [form, parsed.event]);
+  }), [form, parsed, locks.weeks]);
 
   const persist = () => actions.setProfile({
     goals: form.goals,
@@ -115,7 +117,7 @@ export default function GoalGuide() {
     ...parsed.areas.map((id) => areaLabel(id)),
     parsed.daysPerWeek ? `${parsed.daysPerWeek} days / week` : null,
     parsed.sessionMinutes ? `${parsed.sessionMinutes} min` : null,
-    parsed.weeks ? `${parsed.weeks} weeks` : null,
+    parsed.weeks ? `${parsed.weeks} weeks` : parsed.weeksFromMonth ? `about ${parsed.weeksFromMonth} weeks until ${parsed.eventMonthName}` : null,
   ].filter(Boolean);
 
   if (step === 'plan') {
